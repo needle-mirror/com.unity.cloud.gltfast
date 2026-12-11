@@ -35,13 +35,36 @@ namespace GLTFast
         /// main-thread time is available. Unity's <c>Awaitable</c> and <c>AsyncOperation</c> bypass this: code after
         /// awaiting one runs ungoverned for the rest of the method, so prefer <c>Task</c>-based APIs.
         /// </para>
+        /// <para>
+        /// This is the method the importer calls, so implementing it is preferred, but implementors still have to
+        /// declare the obsolete <see cref="LoadImage"/> until version 7.0 removes it.
+        /// </para>
         /// </remarks>
+        /// <param name="data">Raw, compressed image data.</param>
+        /// <param name="settings">How to create the texture, and which channels of the image the glTF asset's
+        /// materials read. See <see cref="ImageLoadSettings"/>.</param>
+        /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
+        /// <returns>An image texture result</returns>
+        Task<ImageResult> LoadImageAsync(
+            NativeArray<byte>.ReadOnly data,
+            ImageLoadSettings settings,
+            CancellationToken cancellationToken
+        )
+        {
+#pragma warning disable CS0618 // Type or member is obsolete
+            return LoadImage(data, settings.Linear, settings.Readable, settings.GenerateMipMaps, cancellationToken);
+#pragma warning restore CS0618 // Type or member is obsolete
+        }
+
+        /// <summary>Obsolete predecessor of <see cref="LoadImageAsync"/>.</summary>
+        /// <remarks>Implementors still have to declare it until version 7.0 removes it.</remarks>
         /// <param name="data">Raw, compressed image data.</param>
         /// <param name="linear">If true, the texture being created is in linear space. If false, it is in sRGB space.</param>
         /// <param name="readable">If true, the resulting texture should remain readable (<see cref="UnityEngine.Texture2D.isReadable"/>).</param>
         /// <param name="generateMipMaps">If true, mipmap levels should get generated.</param>
         /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
         /// <returns>An image texture result</returns>
+        [Obsolete("Use LoadImageAsync instead.")]
         Task<ImageResult> LoadImage(
             NativeArray<byte>.ReadOnly data,
             bool linear,

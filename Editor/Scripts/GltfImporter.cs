@@ -20,7 +20,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using GLTFast.Logging;
 using GLTFast.Utils;
@@ -290,9 +289,13 @@ namespace GLTFast.Editor
                 reportItemList.AddRange(instantiationLogger.Items);
             }
 
-            if (reportItemList.Any(x => x.Type == LogType.Error || x.Type == LogType.Exception))
+            foreach (var item in reportItemList)
             {
-                Debug.LogError($"Failed to import {assetPath} (see inspector for details)", this);
+                if (item.Type == LogType.Error || item.Type == LogType.Exception)
+                {
+                    Debug.LogError($"Failed to import {assetPath} (see inspector for details)", this);
+                    break;
+                }
             }
             reportItems = reportItemList.ToArray();
 
@@ -420,7 +423,14 @@ namespace GLTFast.Editor
         static bool HasSecondaryUVs(Mesh mesh)
         {
             var attributes = mesh.GetVertexAttributes();
-            return attributes.Any(attribute => attribute.attribute == VertexAttribute.TexCoord1);
+            foreach (var attribute in attributes)
+            {
+                if (attribute.attribute == VertexAttribute.TexCoord1)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

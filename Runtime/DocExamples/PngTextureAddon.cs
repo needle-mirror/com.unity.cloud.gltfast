@@ -43,10 +43,27 @@ namespace GLTFast.Documentation.Examples
             CancellationToken cancellationToken
             )
         {
+            return LoadImageAsync(
+                data,
+                new ImageLoadSettings(linear, readable, generateMipMaps, TextureChannels.Rgba),
+                cancellationToken
+                );
+        }
+
+        public Task<ImageResult> LoadImageAsync(
+            NativeArray<byte>.ReadOnly data,
+            ImageLoadSettings settings,
+            CancellationToken cancellationToken
+            )
+        {
 #if UNITY_IMAGECONVERSION
             Profiler.BeginSample("LoadPNG");
-            var texture = CreateEmptyTexture(linear, generateMipMaps);
-            var success = texture.LoadImage(data.AsReadOnlySpan(), !readable);
+            var texture = CreateEmptyTexture(settings.Linear, settings.GenerateMipMaps);
+#if !UNITY_6000_0 || UNITY_IMAGECONVERSION_SPAN
+            var success = texture.LoadImage(data.AsReadOnlySpan(), !settings.Readable);
+#else
+            var success = texture.LoadImage(data.ToArray(), !settings.Readable);
+#endif
             Profiler.EndSample();
             if (success)
             {

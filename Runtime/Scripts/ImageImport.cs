@@ -19,9 +19,7 @@ namespace GLTFast
             ImportContext context,
             ImportSettings settings,
             int imageIndex,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings loadSettings,
             Task<IReadOnlyDisposableData> dataTask,
             ImportAddonInstanceCollection addons,
             CancellationToken cancellationToken
@@ -41,13 +39,7 @@ namespace GLTFast
 
             var addonTask = addons
                 ?.First<ITextureImageLoader>(addon => addon.IsAbleToLoad(data.Data.AsReadOnlySpan()))
-                ?.LoadImageGovernedAsync(
-                    context,
-                    data.Data,
-                    linear,
-                    readable,
-                    generateMipMaps,
-                    cancellationToken);
+                ?.LoadImageGovernedAsync(context, data.Data, loadSettings, cancellationToken);
             if (addonTask != null)
             {
                 return await addonTask;
@@ -60,7 +52,7 @@ namespace GLTFast
                 using (context.Scheduler.Install(cancellationToken))
                 {
                     task = ImageConversionImageLoader.LoadAsync(
-                        context, settings, data.Data, linear, readable, cancellationToken);
+                        context, settings, data.Data, loadSettings.Linear, loadSettings.Readable, cancellationToken);
                 }
 
                 return await task;
@@ -77,7 +69,7 @@ namespace GLTFast
                 using (context.Scheduler.Install(cancellationToken))
                 {
                     task = KtxImageLoader.LoadAsync(
-                        context, settings, data.Data, linear, readable, cancellationToken);
+                        context, settings, data.Data, loadSettings.Linear, loadSettings.Readable, cancellationToken);
                 }
 
                 return await task;
@@ -107,9 +99,7 @@ namespace GLTFast
         internal static async Task<ImageResult> LoadImageAsync(
             ImportContext context,
             Task<IReadOnlyDisposableData> dataTask,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings loadSettings,
             CancellationToken cancellationToken,
             ITextureImageLoader loader
         )
@@ -125,8 +115,7 @@ namespace GLTFast
                 await Task.Yield();
             }
 
-            return await loader.LoadImageGovernedAsync(
-                context, data.Data, linear, readable, generateMipMaps, cancellationToken);
+            return await loader.LoadImageGovernedAsync(context, data.Data, loadSettings, cancellationToken);
         }
 
         internal static async ValueTask<IReadOnlyDisposableData> LoadDataAsync(

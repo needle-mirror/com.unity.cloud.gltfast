@@ -70,6 +70,34 @@ The async `Load` method can be awaited and followed up by custom behavior.
 
 [!code-cs [instantiation](../Runtime/DocExamples/LoadGltfFromMemory.cs#Instantiation)]
 
+### Loading Images
+
+An import add-on that creates Unity textures from image data by means of its own, for example to decode an image format glTFast does not support or to pick a GPU format of its choice, implements [`ITextureImageLoader`][ITextureImageLoader]. The import calls its [`LoadImageAsync`][LoadImageAsync] once per image load, passing an [`ImageLoadSettings`][ImageLoadSettings] that says how to create the texture.
+
+Its [`Channels`][Channels], a [`TextureChannels`][TextureChannels] mask, holds the channels of the image that the glTF asset's materials read, as the glTF specification defines for each material texture slot:
+
+| Channels | Material texture slots |
+| - | - |
+| `Rgb`, plus `Alpha` unless the material's alpha mode is `OPAQUE` | base color, `KHR_materials_pbrSpecularGlossiness` diffuse |
+| `Green` and `Blue` | metallic-roughness |
+| `Rgb` | normal, emissive, `KHR_materials_clearcoat` normal, `KHR_materials_sheen` color, `KHR_materials_specular` color |
+| `Red` | occlusion, `KHR_materials_transmission`, `KHR_materials_clearcoat` |
+| `Rgba` | `KHR_materials_pbrSpecularGlossiness` specular-glossiness |
+| `Green` | `KHR_materials_clearcoat` roughness |
+| `Alpha` | `KHR_materials_sheen` roughness, `KHR_materials_specular` |
+
+An alpha mode glTFast does not know counts as not `OPAQUE`. When glTFast cannot tell which channels are read, it passes `Rgba`: for a texture no material uses, and for every texture when the asset's `extensionsUsed` lists a material extension glTFast does not model. It never passes `None`.
+
+Several textures may share one image load, when they refer to the same image, with the same or with different samplers. That load's mask is the union of the masks of all of them.
+
+The storage format is the loader's choice. For example, metallic-roughness reads green and blue, so a loader picks a three-channel format, or a two-channel format together with a shader of its own that reads the channels from where it stored them.
+
+[ITextureImageLoader]: xref:GLTFast.ITextureImageLoader
+[LoadImageAsync]: xref:GLTFast.ITextureImageLoader.LoadImageAsync*
+[ImageLoadSettings]: xref:GLTFast.ImageLoadSettings
+[Channels]: xref:GLTFast.ImageLoadSettings.Channels
+[TextureChannels]: xref:GLTFast.TextureChannels
+
 ### Instantiation
 
 Creating actual GameObjects (or Entities) from the imported data (nodes, meshes, materials) is called instantiation.

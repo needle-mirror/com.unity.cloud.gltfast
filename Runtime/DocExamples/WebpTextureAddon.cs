@@ -52,7 +52,7 @@ namespace GLTFast.Documentation.Examples
             return ImageFormatDetection.IsWebP(data);
         }
 
-        public async Task<ImageResult> LoadImage(
+        public Task<ImageResult> LoadImage(
             NativeArray<byte>.ReadOnly data,
             bool linear,
             bool readable,
@@ -60,7 +60,20 @@ namespace GLTFast.Documentation.Examples
             CancellationToken cancellationToken
             )
         {
-            var texture = await WebP.Decode(data, linear, readable, cancellationToken);
+            return LoadImageAsync(
+                data,
+                new ImageLoadSettings(linear, readable, generateMipMaps, TextureChannels.Rgba),
+                cancellationToken
+                );
+        }
+
+        public async Task<ImageResult> LoadImageAsync(
+            NativeArray<byte>.ReadOnly data,
+            ImageLoadSettings settings,
+            CancellationToken cancellationToken
+            )
+        {
+            var texture = await WebP.Decode(data, settings.Linear, settings.Readable, cancellationToken);
             return new ImageResult(texture, true);
         }
     }

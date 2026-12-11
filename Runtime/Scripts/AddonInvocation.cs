@@ -20,14 +20,12 @@ namespace GLTFast
             this ITextureImageLoader loader,
             ImportContext context,
             NativeArray<byte>.ReadOnly data,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings loadSettings,
             CancellationToken cancellationToken
             )
         {
             using (context.Scheduler.Install(cancellationToken))
-                return loader.LoadImage(data, linear, readable, generateMipMaps, cancellationToken);
+                return loader.LoadImageAsync(data, loadSettings, cancellationToken);
         }
     }
 }

@@ -69,7 +69,11 @@ namespace GLTFast
                 settings.GenerateMipMaps,
                 settings.AnisotropicFilterLevel
                 );
+#if !UNITY_6000_0 || UNITY_IMAGECONVERSION_SPAN
             texture.LoadImage(data.AsReadOnlySpan(), !readable);
+#else
+            texture.LoadImage(data.ToArray(), !readable);
+#endif
             Profiler.EndSample();
             return new ImageResult(texture);
         }

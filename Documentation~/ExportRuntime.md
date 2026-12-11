@@ -63,6 +63,8 @@ Examples of vertex attribute discarding:
 
 [!code-cs [draco-export](../Runtime/DocExamples/ExportSamples.cs#ExportSettingsDraco)]
 
+On Draco-compressed meshes, the `min` and `max` of the `POSITION` accessor are derived from the sub-mesh bounds and are approximate, since Draco quantizes positions.
+
 ## Trademarks
 
 *Unity&reg;* is a registered trademark of [Unity Technologies][unity].

@@ -158,6 +158,86 @@ namespace GLTFast.Export
             }
         }
 
+        public unsafe interface IFloat3Reader
+        {
+            float3 Read(byte* address);
+        }
+
+        public unsafe struct Float3Reader : IFloat3Reader
+        {
+            public float3 Read(byte* address) => *(float3*)address;
+        }
+
+        public unsafe struct Half3Reader : IFloat3Reader
+        {
+            public float3 Read(byte* address) => *(half3*)address;
+        }
+
+        public struct MinMax
+        {
+            public float3 min;
+            public float3 max;
+        }
+
+        [BurstCompile]
+        public unsafe struct ConvertPositionMinMaxJob<TReader> : IJobParallelForBatch
+            where TReader : struct, IFloat3Reader
+        {
+            public uint inputByteStride;
+            public uint outputByteStride;
+
+            [ReadOnly]
+            [NativeDisableUnsafePtrRestriction]
+            public byte* input;
+
+            [WriteOnly]
+            [NativeDisableUnsafePtrRestriction]
+            public byte* output;
+
+            [NativeDisableParallelForRestriction]
+            public NativeArray<MinMax> minMax;
+
+            [NativeSetThreadIndex]
+            public int threadIndex;
+
+            public void Execute(int startIndex, int count)
+            {
+                var reader = default(TReader);
+                var min = new float3(float.PositiveInfinity);
+                var max = new float3(float.NegativeInfinity);
+                var end = startIndex + count;
+                for (var i = startIndex; i < end; i++)
+                {
+                    var tmp = reader.Read(input + i * inputByteStride);
+                    tmp.x *= -1;
+                    *(float3*)(output + i * outputByteStride) = tmp;
+                    min = math.min(min, tmp);
+                    max = math.max(max, tmp);
+                }
+                var slot = minMax[threadIndex];
+                slot.min = math.min(slot.min, min);
+                slot.max = math.max(slot.max, max);
+                minMax[threadIndex] = slot;
+            }
+        }
+
+        [BurstCompile]
+        public struct ReduceMinMaxJob : IJob
+        {
+            public NativeArray<MinMax> minMax;
+
+            public void Execute()
+            {
+                var result = minMax[0];
+                for (var i = 1; i < minMax.Length; i++)
+                {
+                    result.min = math.min(result.min, minMax[i].min);
+                    result.max = math.max(result.max, minMax[i].max);
+                }
+                minMax[0] = result;
+            }
+        }
+
         [BurstCompile]
         public unsafe struct ConvertTangentFloatJob : IJobParallelFor
         {
@@ -179,8 +259,7 @@ namespace GLTFast.Export
                 var outPtr = (float4*)(output + i * outputByteStride);
 
                 var tmp = *inPtr;
-                tmp.z *= -1;
-                *outPtr = tmp;
+                *outPtr = new float4(-tmp.x, tmp.y, tmp.z, -tmp.w);
             }
         }
 
@@ -205,8 +284,7 @@ namespace GLTFast.Export
                 var outPtr = (float4*)(output + i * outputByteStride);
 
                 var tmp = (float4)(*inPtr);
-                tmp.z *= -1;
-                *outPtr = tmp;
+                *outPtr = new float4(-tmp.x, tmp.y, tmp.z, -tmp.w);
             }
         }
 

@@ -23,6 +23,9 @@ namespace GLTFast
 
         float m_LastTime;
         float m_TimeBudget = .5f / 30;
+        bool m_NewFrame;
+        int m_StalledFrames;
+        int m_MaxStalledFrames = 30;
 
         /// <summary>
         /// Defers work to the next frame if a fix time budget is
@@ -40,6 +43,7 @@ namespace GLTFast
             float targetFrameRate = Application.targetFrameRate;
             if (targetFrameRate < 0) targetFrameRate = 30;
             m_TimeBudget = frameBudget / targetFrameRate;
+            m_MaxStalledFrames = (int)targetFrameRate;
             ResetLastTime();
         }
 
@@ -51,6 +55,7 @@ namespace GLTFast
         void Update()
         {
             ResetLastTime();
+            m_NewFrame = true;
         }
 
         void ResetLastTime()
@@ -72,7 +77,25 @@ namespace GLTFast
 
         bool FitsInCurrentFrame(float duration)
         {
-            return duration <= m_TimeBudget - (Time.realtimeSinceStartup - m_LastTime);
+            if (duration <= m_TimeBudget - (Time.realtimeSinceStartup - m_LastTime))
+            {
+                m_StalledFrames = 0;
+                return true;
+            }
+
+            if (m_NewFrame)
+            {
+                m_NewFrame = false;
+                m_StalledFrames++;
+            }
+
+            if (m_StalledFrames < m_MaxStalledFrames)
+            {
+                return false;
+            }
+
+            m_StalledFrames = 0;
+            return true;
         }
 
         /// <inheritdoc />

@@ -92,6 +92,10 @@ namespace GLTFast
         [SerializeField]
         InstantiationSettings instantiationSettings;
 
+#if UNITY_ANIMATION
+        Animation m_ClearedLegacyAnimation;
+#endif
+
         /// <summary>
         /// Latest scene's instance.
         /// </summary>
@@ -147,6 +151,13 @@ namespace GLTFast
         /// <inheritdoc />
         protected override IInstantiator GetDefaultInstantiator(ICodeLogger logger)
         {
+#if UNITY_ANIMATION
+            if (m_ClearedLegacyAnimation != null)
+            {
+                DestroyImmediate(m_ClearedLegacyAnimation);
+                m_ClearedLegacyAnimation = null;
+            }
+#endif
             return new GameObjectInstantiator(Importer, transform, logger, instantiationSettings);
         }
 
@@ -172,6 +183,7 @@ namespace GLTFast
             if (SceneInstance?.LegacyAnimation != null)
             {
                 Destroy(SceneInstance.LegacyAnimation);
+                m_ClearedLegacyAnimation = SceneInstance.LegacyAnimation;
             }
 #endif
             SceneInstance = null;

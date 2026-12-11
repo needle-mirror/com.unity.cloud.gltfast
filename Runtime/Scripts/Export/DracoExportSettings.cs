@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2023 Unity Technologies and the glTFast authors
 // SPDX-License-Identifier: Apache-2.0
 
-#if DRACO_IS_INSTALLED
+#if DRACO_6_OR_NEWER
+using Unity.Cloud.Draco.Encode;
+#elif DRACO_IS_INSTALLED
 using Draco.Encode;
 #endif
 

@@ -433,10 +433,10 @@ namespace GLTFast.Animations
                     if (initialKey)
                     {
                         var value = values[1];
-                        keyframesX[count] = new Keyframe(0f, value.value.x, 0f, 0f, .5f, .5f);
-                        keyframesY[count] = new Keyframe(0f, value.value.y, 0f, 0f, .5f, .5f);
-                        keyframesZ[count] = new Keyframe(0f, value.value.z, 0f, 0f, .5f, .5f);
-                        keyframesW[count] = new Keyframe(0f, value.value.w, 0f, 0f, .5f, .5f);
+                        keyframesX[count] = new Keyframe(0f, value.value.x, 0f, 0f);
+                        keyframesY[count] = new Keyframe(0f, value.value.y, 0f, 0f);
+                        keyframesZ[count] = new Keyframe(0f, value.value.z, 0f, 0f);
+                        keyframesW[count] = new Keyframe(0f, value.value.w, 0f, 0f);
                         count++;
                     }
 
@@ -446,14 +446,10 @@ namespace GLTFast.Animations
                         var inTangent = initialKey && i == 0 ? new quaternion(new float4(0f)) : values[i * 3];
                         var value = values[i * 3 + 1];
                         var outTangent = values[i * 3 + 2];
-                        keyframesX[count] = new Keyframe(time, value.value.x, inTangent.value.x, outTangent.value.x, .5f,
-                            .5f);
-                        keyframesY[count] = new Keyframe(time, value.value.y, inTangent.value.y, outTangent.value.y, .5f,
-                            .5f);
-                        keyframesZ[count] = new Keyframe(time, value.value.z, inTangent.value.z, outTangent.value.z, .5f,
-                            .5f);
-                        keyframesW[count] = new Keyframe(time, value.value.w, inTangent.value.w, outTangent.value.w, .5f,
-                            .5f);
+                        keyframesX[count] = new Keyframe(time, value.value.x, inTangent.value.x, outTangent.value.x);
+                        keyframesY[count] = new Keyframe(time, value.value.y, inTangent.value.y, outTangent.value.y);
+                        keyframesZ[count] = new Keyframe(time, value.value.z, inTangent.value.z, outTangent.value.z);
+                        keyframesW[count] = new Keyframe(time, value.value.w, inTangent.value.w, outTangent.value.w);
                         count++;
                     }
 
@@ -604,10 +600,10 @@ namespace GLTFast.Animations
                     if (initialKey)
                     {
                         var value = values[1];
-                        rotX.AddKey(new Keyframe(0f, value.value.x, 0f, 0f, .5f, .5f));
-                        rotY.AddKey(new Keyframe(0f, value.value.y, 0f, 0f, .5f, .5f));
-                        rotZ.AddKey(new Keyframe(0f, value.value.z, 0f, 0f, .5f, .5f));
-                        rotW.AddKey(new Keyframe(0f, value.value.w, 0f, 0f, .5f, .5f));
+                        rotX.AddKey(new Keyframe(0f, value.value.x, 0f, 0f));
+                        rotY.AddKey(new Keyframe(0f, value.value.y, 0f, 0f));
+                        rotZ.AddKey(new Keyframe(0f, value.value.z, 0f, 0f));
+                        rotW.AddKey(new Keyframe(0f, value.value.w, 0f, 0f));
                     }
 
                     for (var i = 0; i < times.Length; i++)
@@ -616,10 +612,10 @@ namespace GLTFast.Animations
                         var inTangent = initialKey && i == 0 ? new quaternion(new float4(0f)) : values[i * 3];
                         var value = values[i * 3 + 1];
                         var outTangent = values[i * 3 + 2];
-                        rotX.AddKey(new Keyframe(time, value.value.x, inTangent.value.x, outTangent.value.x, .5f, .5f));
-                        rotY.AddKey(new Keyframe(time, value.value.y, inTangent.value.y, outTangent.value.y, .5f, .5f));
-                        rotZ.AddKey(new Keyframe(time, value.value.z, inTangent.value.z, outTangent.value.z, .5f, .5f));
-                        rotW.AddKey(new Keyframe(time, value.value.w, inTangent.value.w, outTangent.value.w, .5f, .5f));
+                        rotX.AddKey(new Keyframe(time, value.value.x, inTangent.value.x, outTangent.value.x));
+                        rotY.AddKey(new Keyframe(time, value.value.y, inTangent.value.y, outTangent.value.y));
+                        rotZ.AddKey(new Keyframe(time, value.value.z, inTangent.value.z, outTangent.value.z));
+                        rotW.AddKey(new Keyframe(time, value.value.w, inTangent.value.w, outTangent.value.w));
                     }
                     break;
                 }
@@ -735,9 +731,9 @@ namespace GLTFast.Animations
                 {
                     foreach (var time in times)
                     {
-                        curveX.AddKey(new Keyframe(time, 0, 0, 0, .5f, .5f));
-                        curveY.AddKey(new Keyframe(time, 0, 0, 0, .5f, .5f));
-                        curveZ.AddKey(new Keyframe(time, 0, 0, 0, .5f, .5f));
+                        curveX.AddKey(new Keyframe(time, 0, 0, 0));
+                        curveY.AddKey(new Keyframe(time, 0, 0, 0));
+                        curveZ.AddKey(new Keyframe(time, 0, 0, 0));
                     }
 
                     break;
@@ -843,9 +839,9 @@ namespace GLTFast.Animations
                     if (initialKey)
                     {
                         var value = values[1];
-                        keyframesX[count] = new Keyframe(0f, value.x, 0f, 0f, .5f, .5f);
-                        keyframesY[count] = new Keyframe(0f, value.y, 0f, 0f, .5f, .5f);
-                        keyframesZ[count] = new Keyframe(0f, value.z, 0f, 0f, .5f, .5f);
+                        keyframesX[count] = new Keyframe(0f, value.x, 0f, 0f);
+                        keyframesY[count] = new Keyframe(0f, value.y, 0f, 0f);
+                        keyframesZ[count] = new Keyframe(0f, value.z, 0f, 0f);
                         count++;
                     }
 
@@ -855,9 +851,9 @@ namespace GLTFast.Animations
                         var inTangent = initialKey && i == 0 ? float3.zero : values[i * 3];
                         var value = values[i * 3 + 1];
                         var outTangent = values[i * 3 + 2];
-                        keyframesX[count] = new Keyframe(time, value.x, inTangent.x, outTangent.x, .5f, .5f);
-                        keyframesY[count] = new Keyframe(time, value.y, inTangent.y, outTangent.y, .5f, .5f);
-                        keyframesZ[count] = new Keyframe(time, value.z, inTangent.z, outTangent.z, .5f, .5f);
+                        keyframesX[count] = new Keyframe(time, value.x, inTangent.x, outTangent.x);
+                        keyframesY[count] = new Keyframe(time, value.y, inTangent.y, outTangent.y);
+                        keyframesZ[count] = new Keyframe(time, value.z, inTangent.z, outTangent.z);
                         count++;
                     }
 
@@ -988,9 +984,9 @@ namespace GLTFast.Animations
                     if (initialKey)
                     {
                         var value = values[1];
-                        curveX.AddKey(new Keyframe(0f, value.x, 0f, 0f, .5f, .5f));
-                        curveY.AddKey(new Keyframe(0f, value.y, 0f, 0f, .5f, .5f));
-                        curveZ.AddKey(new Keyframe(0f, value.z, 0f, 0f, .5f, .5f));
+                        curveX.AddKey(new Keyframe(0f, value.x, 0f, 0f));
+                        curveY.AddKey(new Keyframe(0f, value.y, 0f, 0f));
+                        curveZ.AddKey(new Keyframe(0f, value.z, 0f, 0f));
                     }
 
                     for (var i = 0; i < times.Length; i++)
@@ -999,9 +995,9 @@ namespace GLTFast.Animations
                         var inTangent = initialKey && i == 0 ? float3.zero : values[i * 3];
                         var value = values[i * 3 + 1];
                         var outTangent = values[i * 3 + 2];
-                        curveX.AddKey(new Keyframe(time, value.x, inTangent.x, outTangent.x, .5f, .5f));
-                        curveY.AddKey(new Keyframe(time, value.y, inTangent.y, outTangent.y, .5f, .5f));
-                        curveZ.AddKey(new Keyframe(time, value.z, inTangent.z, outTangent.z, .5f, .5f));
+                        curveX.AddKey(new Keyframe(time, value.x, inTangent.x, outTangent.x));
+                        curveY.AddKey(new Keyframe(time, value.y, inTangent.y, outTangent.y));
+                        curveZ.AddKey(new Keyframe(time, value.z, inTangent.z, outTangent.z));
                     }
                     break;
                 }
@@ -1177,7 +1173,7 @@ namespace GLTFast.Animations
                 {
                     if (initialKey)
                     {
-                        curve.AddKey(new Keyframe(0f, values[valueStride + curveIndex], 0f, 0f, .5f, .5f));
+                        curve.AddKey(new Keyframe(0f, values[valueStride + curveIndex], 0f, 0f));
                     }
 
                     for (var i = 0; i < times.Length; i++)
@@ -1187,7 +1183,7 @@ namespace GLTFast.Animations
                         var inTangent = initialKey && i == 0 ? 0f : values[keyIndex];
                         var value = values[keyIndex + valueStride];
                         var outTangent = values[keyIndex + valueStride * 2];
-                        curve.AddKey(new Keyframe(time, value, inTangent, outTangent, .5f, .5f));
+                        curve.AddKey(new Keyframe(time, value, inTangent, outTangent));
                     }
                     break;
                 }

@@ -8,13 +8,16 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
-#if DRACO_IS_INSTALLED
+#if DRACO_6_OR_NEWER
+using Unity.Cloud.Draco.Encode;
+#elif DRACO_IS_INSTALLED
 using Draco.Encode;
 #endif
 using GLTFast.Schema;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
+using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Assertions;
@@ -1086,6 +1089,7 @@ namespace GLTFast.Export
             var attributes = new Attributes();
             var vertexCount = uMesh.vertexCount;
             var attrDataDict = new Dictionary<VertexAttribute, AttributeData>();
+            Accessor positionAccessor = null;
 
             foreach (var attribute in vertexAttributes)
             {
@@ -1108,11 +1112,23 @@ namespace GLTFast.Export
                     continue;
                 }
 
-                // glTF requires VEC4 skinning attributes.
                 var outputDimension = attribute.dimension;
                 var outputAttributeSize = attributeSize;
                 switch (attribute.attribute)
                 {
+                    case VertexAttribute.Position when attribute.format == VertexAttributeFormat.Float16:
+                    case VertexAttribute.Normal when attribute.format == VertexAttributeFormat.Float16:
+                        outputDimension = 3;
+                        outputAttributeSize = 3 * sizeof(float);
+                        alignments[attribute.stream] = math.max(alignments[attribute.stream], sizeof(float));
+                        break;
+                    case VertexAttribute.Tangent when attribute.format == VertexAttributeFormat.Float16:
+                    case >= VertexAttribute.TexCoord0 and <= VertexAttribute.TexCoord7
+                        when attribute.format == VertexAttributeFormat.Float16:
+                        outputAttributeSize = outputDimension * sizeof(float);
+                        alignments[attribute.stream] = math.max(alignments[attribute.stream], sizeof(float));
+                        break;
+                    // glTF requires VEC4 skinning attributes.
                     case VertexAttribute.BlendWeight:
                         outputDimension = 4;
                         outputAttributeSize = 4 * sizeof(float);
@@ -1145,11 +1161,7 @@ namespace GLTFast.Export
                 switch (attribute.attribute)
                 {
                     case VertexAttribute.Position:
-                        var bounds = uMesh.bounds;
-                        var max = bounds.max;
-                        var min = bounds.min;
-                        accessor.min = new[] { -max.x, min.y, min.z };
-                        accessor.max = new[] { -min.x, max.y, max.z };
+                        positionAccessor = accessor;
                         attributes.POSITION = accessorId;
                         break;
                     case VertexAttribute.Normal:
@@ -1161,6 +1173,8 @@ namespace GLTFast.Export
                         break;
                     case VertexAttribute.Color:
                         attributes.COLOR_0 = accessorId;
+                        accessor.normalized = attribute.format is VertexAttributeFormat.UNorm8
+                            or VertexAttributeFormat.UNorm16;
                         break;
                     case VertexAttribute.TexCoord0:
                         attributes.TEXCOORD_0 = accessorId;
@@ -1290,6 +1304,17 @@ namespace GLTFast.Export
                 switch (vertexAttribute)
                 {
                     case VertexAttribute.Position:
+                        await ConvertPositionAttributeWithMinMax(
+                            attrData,
+                            (uint)inputStrides[attrData.descriptor.stream],
+                            (uint)outputStrides[attrData.descriptor.stream],
+                            vertexCount,
+                            inputStreams[attrData.descriptor.stream],
+                            outputStreams[attrData.descriptor.stream],
+                            positionAccessor,
+                            sync
+                            );
+                        break;
                     case VertexAttribute.Normal:
                         await ConvertPositionAttribute(
                             attrData,
@@ -1330,7 +1355,6 @@ namespace GLTFast.Export
                             sync
                             );
                         break;
-                    case VertexAttribute.Color:
                     case VertexAttribute.BlendWeight:
                         await ConvertSkinWeightsAttribute(
                             attrData,
@@ -1942,6 +1966,86 @@ namespace GLTFast.Export
                     await Task.Yield();
             }
             job.Complete();
+        }
+
+        async Task ConvertPositionAttributeWithMinMax(
+            AttributeData attrData,
+            uint inputByteStride,
+            uint outputByteStride,
+            int vertexCount,
+            NativeArray<byte> inputStream,
+            NativeArray<byte> outputStream,
+            Accessor accessor,
+            bool sync
+            )
+        {
+            var minMax = new NativeArray<ExportJobs.MinMax>(
+                JobsUtility.ThreadIndexCount,
+                Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory
+                );
+            var empty = new ExportJobs.MinMax
+            {
+                min = new float3(float.PositiveInfinity),
+                max = new float3(float.NegativeInfinity)
+            };
+            for (var i = 0; i < minMax.Length; i++)
+            {
+                minMax[i] = empty;
+            }
+            var job = CreateConvertPositionMinMaxJob(
+                attrData,
+                inputByteStride,
+                outputByteStride,
+                vertexCount,
+                inputStream,
+                outputStream,
+                minMax
+                );
+            job = new ExportJobs.ReduceMinMaxJob { minMax = minMax }.Schedule(job);
+            if (!sync)
+            {
+                while (!job.IsCompleted)
+                    await Task.Yield();
+            }
+            job.Complete();
+
+            var result = minMax[0];
+            minMax.Dispose();
+            accessor.min = new[] { result.min.x, result.min.y, result.min.z };
+            accessor.max = new[] { result.max.x, result.max.y, result.max.z };
+        }
+
+        static unsafe JobHandle CreateConvertPositionMinMaxJob(
+            AttributeData attrData,
+            uint inputByteStride,
+            uint outputByteStride,
+            int vertexCount,
+            NativeArray<byte> inputStream,
+            NativeArray<byte> outputStream,
+            NativeArray<ExportJobs.MinMax> minMax
+            )
+        {
+            if (attrData.descriptor.format == VertexAttributeFormat.Float16)
+            {
+                return new ExportJobs.ConvertPositionMinMaxJob<ExportJobs.Half3Reader>
+                {
+                    input = (byte*)inputStream.GetUnsafeReadOnlyPtr() + attrData.inputOffset,
+                    inputByteStride = inputByteStride,
+                    outputByteStride = outputByteStride,
+                    output = (byte*)outputStream.GetUnsafePtr() + attrData.outputOffset,
+                    minMax = minMax
+                }.ScheduleBatch(vertexCount, k_DefaultInnerLoopBatchCount);
+            }
+            Assert.AreEqual(VertexAttributeFormat.Float32, attrData.descriptor.format, "Unsupported positions format");
+            return new ExportJobs.ConvertPositionMinMaxJob<ExportJobs.Float3Reader>
+            {
+                input = (byte*)inputStream.GetUnsafeReadOnlyPtr() + attrData.inputOffset,
+                inputByteStride = inputByteStride,
+                outputByteStride = outputByteStride,
+                output = (byte*)outputStream.GetUnsafePtr() + attrData.outputOffset,
+                minMax = minMax
+            }.ScheduleBatch(vertexCount, k_DefaultInnerLoopBatchCount);
         }
 
         static unsafe JobHandle CreateConvertPositionAttributeJob(

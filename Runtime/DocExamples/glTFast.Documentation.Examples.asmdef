@@ -30,6 +30,11 @@
             "name": "com.unity.nuget.newtonsoft-json",
             "expression": "",
             "define": "NEWTONSOFT_JSON"
+        },
+        {
+            "name": "Unity",
+            "expression": "6000.0.42f1",
+            "define": "UNITY_IMAGECONVERSION_SPAN"
         }
     ],
     "noEngineReferences": false

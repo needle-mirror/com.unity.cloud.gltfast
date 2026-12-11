@@ -6,7 +6,11 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+#if DRACO_6_OR_NEWER
+using Unity.Cloud.Draco;
+#else
 using Draco;
+#endif
 using GLTFast.Logging;
 using GLTFast.Schema;
 using Unity.Collections;

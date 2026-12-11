@@ -6,6 +6,7 @@
         "Unity.Burst",
         "Unity.Collections",
         "Draco",
+        "Unity.Cloud.Draco",
         "Ktx",
         "Unity.Meshopt.Decompress",
         "Unity.RenderPipelines.Universal.Runtime",
@@ -28,6 +29,11 @@
             "name": "com.unity.cloud.draco",
             "expression": "5.4.0",
             "define": "DRACO_IS_RECENT"
+        },
+        {
+            "name": "com.unity.cloud.draco",
+            "expression": "6.0.0-exp.1",
+            "define": "DRACO_6_OR_NEWER"
         },
         {
             "name": "com.unity.cloud.ktx",
@@ -63,6 +69,11 @@
             "name": "com.unity.modules.imageconversion",
             "expression": "",
             "define": "UNITY_IMAGECONVERSION"
+        },
+        {
+            "name": "Unity",
+            "expression": "6000.0.42f1",
+            "define": "UNITY_IMAGECONVERSION_SPAN"
         },
         {
             "name": "com.unity.modules.unitywebrequesttexture",

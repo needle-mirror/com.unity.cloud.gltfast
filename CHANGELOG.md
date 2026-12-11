@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.22.0] - 2026-12-11
+
+### Added
+- [ImageLoadSettings](xref:GLTFast.ImageLoadSettings), which an image loader receives, with the [TextureChannels](xref:GLTFast.TextureChannels) the glTF asset's materials read, so a loader can pick a smaller storage format (thanks [castano](https://github.com/castano) for initiating this via [#820](https://github.com/atteneder/glTFast/pull/820)).
+- [ITextureImageLoader.LoadImageAsync](xref:GLTFast.ITextureImageLoader.LoadImageAsync*), which glTFast calls in place of `LoadImage` and which receives an [ImageLoadSettings](xref:GLTFast.ImageLoadSettings).
+
+### Fixed
+- Compilation errors with [Draco for Unity](https://docs.unity3d.com/Packages/com.unity.cloud.draco@latest) 6, which renamed its assemblies and namespace to `Unity.Cloud.Draco`. Draco for Unity 5.x keeps working.
+- (Import) A [GltfAsset](xref:GLTFast.GltfAsset) that instantiates again in the frame [ClearScenes](xref:GLTFast.GltfAsset.ClearScenes*) ran gets its legacy `Animation` component, instead of logging *Could not create Animation component*.
+- (Shader) The shader graphs' Built-in Deferred pass no longer fails to compile (`PBRDeferredFragment`) with Shadowmask or Subtractive lighting before Unity 6000.0.38f1.
+- (Import) Compilation error CS1503 (`LoadImage`) on Unity 6000.0.0 to 6000.0.41f1 when the *Image Conversion* module is present.
+- (Export) The `POSITION` accessor's `min` and `max` match the exported vertex positions instead of the mesh bounds, and half-precision positions and normals export as `VEC3`.
+- (Export) Half-precision tangents and texture coordinates, three-component float vertex colors, and 8- and 16-bit normalized vertex colors export with their correct values.
+- (Import) Loading no longer stalls when other scripts' `Update` spends the whole frame budget of the [TimeBudgetPerFrameDeferAgent](xref:GLTFast.TimeBudgetPerFrameDeferAgent).
+- (Import) Animation curves of `CUBICSPLINE` samplers follow the glTF Hermite spline between keyframes instead of overshooting it. Reimport affected glTF assets to apply it. (thanks to the moby glb-streaming team for reporting it)
+- Tangents a mesh primitive supplies, imported from or exported to an uncompressed `TANGENT` attribute, have the correct direction and handedness, so normal maps shade correctly; re-export glTF files exported by earlier versions.
+
+### Deprecated
+- `ITextureImageLoader.LoadImage`. Implement [ITextureImageLoader.LoadImageAsync](xref:GLTFast.ITextureImageLoader.LoadImageAsync*) instead; `LoadImage` stays required until 7.0 removes it.
+
 ## [6.21.0] - 2026-11-09
 
 ### Added

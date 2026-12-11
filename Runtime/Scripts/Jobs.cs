@@ -981,8 +981,7 @@ namespace GLTFast.Jobs
             for (var index = 0; index < count; index++)
             {
                 var tmp = *off;
-                tmp.z *= -1;
-                *resultV = tmp;
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -tmp.w);
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off = (float4*)((byte*)off + inputByteStride);
@@ -1121,10 +1120,8 @@ namespace GLTFast.Jobs
 
             for (var index = 0; index < count; index++)
             {
-                var tmp = new float4(off[0], off[1], off[2], off[3]) / short.MaxValue;
-                var tmp2 = max(tmp, -1f);
-                tmp2.z *= -1;
-                *resultV = normalize(tmp2);
+                var tmp = normalize(max(new float3(off[0], off[1], off[2]) / short.MaxValue, -1f));
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -sign((float)off[3]));
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off = (short*)((byte*)off + inputByteStride);
@@ -1157,10 +1154,8 @@ namespace GLTFast.Jobs
 
             for (var index = 0; index < count; index++)
             {
-                var tmp = new float4(off[0], off[1], off[2], off[3]) / 127f;
-                var tmp2 = max(tmp, -1f);
-                tmp2.z *= -1;
-                *resultV = normalize(tmp2);
+                var tmp = normalize(max(new float3(off[0], off[1], off[2]) / 127f, -1f));
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -sign((float)off[3]));
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off += inputByteStride;

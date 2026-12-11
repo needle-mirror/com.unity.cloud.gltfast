@@ -1781,6 +1781,9 @@ namespace GLTFast
 
                 }
 
+                var textureChannels = TextureChannelUsage.GetTextureChannels(Root);
+                UniteSharedTextureChannels(textureChannels);
+
                 for (var textureIndex = 0; textureIndex < Root.Textures.Count; textureIndex++)
                 {
                     var texture = Root.Textures[textureIndex];
@@ -1799,6 +1802,12 @@ namespace GLTFast
                     var readable = m_Settings.TexturesReadable
                         || (readableTextureIndices != null && readableTextureIndices.Contains(textureIndex));
 #endif
+                    var loadSettings = new ImageLoadSettings(
+                        forceSampleLinear,
+                        readable,
+                        m_Settings.GenerateMipMaps,
+                        textureChannels[textureIndex]
+                        );
 
                     var imageIndex = GetImageIndexFromTexture(texture, textureIndex);
                     if (imageIndex < 0 || imageIndex >= Root.Images.Count)
@@ -1812,9 +1821,7 @@ namespace GLTFast
                         m_TextureLoadTasks[textureIndex] = ImageImport.LoadImageAsync(
                                 m_Context,
                                 GetImageDataAsync(img, cancellationToken),
-                                forceSampleLinear,
-                                readable,
-                                m_Settings.GenerateMipMaps,
+                                loadSettings,
                                 cancellationToken,
                                 loader
                             );
@@ -1840,9 +1847,7 @@ namespace GLTFast
                                         task = ImageImport.LoadImageAsync(
                                             m_Context,
                                             GetImageDataAsync(img, cancellationToken),
-                                            forceSampleLinear,
-                                            readable,
-                                            m_Settings.GenerateMipMaps,
+                                            loadSettings,
                                             cancellationToken,
                                             defaultLoader
                                             );
@@ -1898,15 +1903,40 @@ namespace GLTFast
                         m_Context,
                         m_Settings,
                         imageIndex,
-                        forceSampleLinear,
-                        readable,
-                        m_Settings.GenerateMipMaps,
+                        loadSettings,
                         GetImageDataAsync(img, cancellationToken),
                         m_Addons,
                         cancellationToken
                     );
                 }
             }
+        }
+
+        void UniteSharedTextureChannels(TextureChannels[] textureChannels)
+        {
+            for (var textureIndex = 0; textureIndex < textureChannels.Length; textureIndex++)
+            {
+                var loadingTextureIndex = GetLoadingTextureIndex(textureIndex);
+                if (loadingTextureIndex != textureIndex)
+                {
+                    textureChannels[loadingTextureIndex] |= textureChannels[textureIndex];
+                }
+            }
+        }
+
+        int GetLoadingTextureIndex(int textureIndex)
+        {
+            if (m_TextureReuseMap != null && m_TextureReuseMap.TryGetValue(textureIndex, out var reusedIndex))
+            {
+                textureIndex = reusedIndex;
+            }
+
+            if (m_TextureResampleMap != null && m_TextureResampleMap.TryGetValue(textureIndex, out var resampledIndex))
+            {
+                textureIndex = resampledIndex;
+            }
+
+            return textureIndex;
         }
 
         async Task<bool> WaitForBufferDownloads(CancellationToken cancellationToken)
