@@ -2,6 +2,8 @@
 
 This use case describes the steps to use glTFast Add-on API to import custom data from the `extras` property of a glTF&trade; JSON object.
 
+If all you need is to see and read a node's `extras`, use the ready-made add-on described in [Inspect node extras](UseCaseNodeExtras.md) instead of writing your own.
+
 To accomplish this use case, do the following:
 
 1. Add custom data in a glTF asset
@@ -71,7 +73,7 @@ In your [assembly definition](https://docs.unity3d.com/Manual/ScriptCompilationA
 ```json
   "references": [
     // Add these lines:
-    "glTFast",
+    "Unity.Cloud.Gltfast",
     // Other references...
   ]
 ```

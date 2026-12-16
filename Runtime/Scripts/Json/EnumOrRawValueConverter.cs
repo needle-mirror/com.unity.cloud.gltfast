@@ -3,20 +3,51 @@
 
 using System;
 using System.Buffers;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {
 
-    abstract class EnumOrRawValueConverter<TEnum> : JsonConverter<EnumOrRawValue<TEnum>> where TEnum : struct, Enum
+    /// <summary>
+    /// Converts a glTF string property to and from an <see cref="EnumOrRawValue{TEnum}"/>, keeping
+    /// a string that names no <typeparamref name="TEnum"/> value as its raw UTF-8 bytes.
+    /// </summary>
+    /// <remarks>
+    /// Derive from it for an enum-valued property of a glTF extension and name the derived type in
+    /// the property's <see cref="JsonConverterAttribute"/>.
+    /// </remarks>
+    /// <typeparam name="TEnum">Enum the property's known values map to.</typeparam>
+    public abstract class EnumOrRawValueConverter<TEnum> : JsonConverter<EnumOrRawValue<TEnum>> where TEnum : struct, Enum
     {
         const int k_MaxStackByteCount = 256;
 
+        /// <summary>
+        /// Maps a string value to an enum value.
+        /// </summary>
+        /// <param name="utf8Value">The string value, unescaped, as UTF-8.</param>
+        /// <param name="result">The enum value, if the string names one.</param>
+        /// <returns>True if <paramref name="utf8Value"/> names an enum value.</returns>
         protected abstract bool TryReadEnum(ReadOnlySpan<byte> utf8Value, out TEnum result);
-        protected abstract void WriteEnum(ref Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options);
 
-        public override EnumOrRawValue<TEnum> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        /// <summary>
+        /// Maps an enum value to its string value.
+        /// </summary>
+        /// <param name="value">Enum value to map.</param>
+        /// <returns>The string value, as UTF-8.</returns>
+        protected abstract ReadOnlySpan<byte> GetUtf8(TEnum value);
+
+        /// <inheritdoc />
+        public sealed override EnumOrRawValue<TEnum> Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+            )
         {
             if (reader.TokenType != JsonTokenType.String)
             {
@@ -65,11 +96,16 @@ namespace Unity.Cloud.Gltfast.Objects
             return TryReadEnum(buffer[..bytesWritten], out result);
         }
 
-        public override void Write(Utf8JsonWriter writer, EnumOrRawValue<TEnum> value, JsonSerializerOptions options)
+        /// <inheritdoc />
+        public sealed override void Write(
+            Utf8JsonWriter writer,
+            EnumOrRawValue<TEnum> value,
+            JsonSerializerOptions options
+            )
         {
             if (value.RawValue == null)
             {
-                WriteEnum(ref writer, value.Value, options);
+                writer.WriteStringValue(GetUtf8(value.Value));
             }
             else
             {
@@ -102,17 +138,17 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, AccessorType value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(AccessorType value)
         {
             switch (value)
             {
-                case AccessorType.Scalar: writer.WriteStringValue(k_Scalar); break;
-                case AccessorType.Vector2: writer.WriteStringValue(k_Vector2); break;
-                case AccessorType.Vector3: writer.WriteStringValue(k_Vector3); break;
-                case AccessorType.Vector4: writer.WriteStringValue(k_Vector4); break;
-                case AccessorType.Matrix2x2: writer.WriteStringValue(k_Matrix2x2); break;
-                case AccessorType.Matrix3x3: writer.WriteStringValue(k_Matrix3x3); break;
-                case AccessorType.Matrix4x4: writer.WriteStringValue(k_Matrix4x4); break;
+                case AccessorType.Scalar: return k_Scalar;
+                case AccessorType.Vector2: return k_Vector2;
+                case AccessorType.Vector3: return k_Vector3;
+                case AccessorType.Vector4: return k_Vector4;
+                case AccessorType.Matrix2x2: return k_Matrix2x2;
+                case AccessorType.Matrix3x3: return k_Matrix3x3;
+                case AccessorType.Matrix4x4: return k_Matrix4x4;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -135,13 +171,13 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, AlphaMode value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(AlphaMode value)
         {
             switch (value)
             {
-                case AlphaMode.Opaque: writer.WriteStringValue(k_Opaque); break;
-                case AlphaMode.Mask: writer.WriteStringValue(k_Mask); break;
-                case AlphaMode.Blend: writer.WriteStringValue(k_Blend); break;
+                case AlphaMode.Opaque: return k_Opaque;
+                case AlphaMode.Mask: return k_Mask;
+                case AlphaMode.Blend: return k_Blend;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -162,12 +198,12 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, CameraType value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(CameraType value)
         {
             switch (value)
             {
-                case CameraType.Orthographic: writer.WriteStringValue(k_Orthographic); break;
-                case CameraType.Perspective: writer.WriteStringValue(k_Perspective); break;
+                case CameraType.Orthographic: return k_Orthographic;
+                case CameraType.Perspective: return k_Perspective;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -192,14 +228,14 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, ImageMimeType value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(ImageMimeType value)
         {
             switch (value)
             {
-                case ImageMimeType.Jpeg: writer.WriteStringValue(k_Jpeg); break;
-                case ImageMimeType.Png: writer.WriteStringValue(k_Png); break;
-                case ImageMimeType.Ktx2: writer.WriteStringValue(k_Ktx2); break;
-                case ImageMimeType.WebP: writer.WriteStringValue(k_WebP); break;
+                case ImageMimeType.Jpeg: return k_Jpeg;
+                case ImageMimeType.Png: return k_Png;
+                case ImageMimeType.Ktx2: return k_Ktx2;
+                case ImageMimeType.WebP: return k_WebP;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -224,6 +260,11 @@ namespace Unity.Cloud.Gltfast.Objects
         static ReadOnlySpan<byte> k_MaterialsSheen => new byte[] { 0x4B, 0x48, 0x52, 0x5F, 0x6D, 0x61, 0x74, 0x65, 0x72, 0x69, 0x61, 0x6C, 0x73, 0x5F, 0x73, 0x68, 0x65, 0x65, 0x6E };
         static ReadOnlySpan<byte> k_MaterialsSpecular => new byte[] { 0x4B, 0x48, 0x52, 0x5F, 0x6D, 0x61, 0x74, 0x65, 0x72, 0x69, 0x61, 0x6C, 0x73, 0x5F, 0x73, 0x70, 0x65, 0x63, 0x75, 0x6C, 0x61, 0x72 };
         static ReadOnlySpan<byte> k_TextureWebP => new byte[] { 0x45, 0x58, 0x54, 0x5F, 0x74, 0x65, 0x78, 0x74, 0x75, 0x72, 0x65, 0x5F, 0x77, 0x65, 0x62, 0x70 };
+        static ReadOnlySpan<byte> k_AnimationPointer => new byte[]
+        {
+            0x4B, 0x48, 0x52, 0x5F, 0x61, 0x6E, 0x69, 0x6D, 0x61, 0x74, 0x69, 0x6F, 0x6E, 0x5F, 0x70, 0x6F, 0x69,
+            0x6E, 0x74, 0x65, 0x72
+        };
 
         protected override bool TryReadEnum(ReadOnlySpan<byte> utf8Value, out Extension result)
         {
@@ -243,31 +284,33 @@ namespace Unity.Cloud.Gltfast.Objects
             if (utf8Value.SequenceEqual(k_MaterialsSheen)) { result = Extension.MaterialsSheen; return true; }
             if (utf8Value.SequenceEqual(k_MaterialsSpecular)) { result = Extension.MaterialsSpecular; return true; }
             if (utf8Value.SequenceEqual(k_TextureWebP)) { result = Extension.TextureWebP; return true; }
+            if (utf8Value.SequenceEqual(k_AnimationPointer)) { result = Extension.AnimationPointer; return true; }
 
             result = default;
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, Extension value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(Extension value)
         {
             switch (value)
             {
-                case Extension.DracoMeshCompression: writer.WriteStringValue(k_DracoMeshCompression); break;
-                case Extension.LightsPunctual: writer.WriteStringValue(k_LightsPunctual); break;
-                case Extension.MaterialsPbrSpecularGlossiness: writer.WriteStringValue(k_MaterialsPbrSpecularGlossiness); break;
-                case Extension.MaterialsTransmission: writer.WriteStringValue(k_MaterialsTransmission); break;
-                case Extension.MaterialsUnlit: writer.WriteStringValue(k_MaterialsUnlit); break;
-                case Extension.MeshGPUInstancing: writer.WriteStringValue(k_MeshGPUInstancing); break;
-                case Extension.MeshQuantization: writer.WriteStringValue(k_MeshQuantization); break;
-                case Extension.TextureBasisUniversal: writer.WriteStringValue(k_TextureBasisUniversal); break;
-                case Extension.TextureTransform: writer.WriteStringValue(k_TextureTransform); break;
-                case Extension.MaterialsClearcoat: writer.WriteStringValue(k_MaterialsClearcoat); break;
-                case Extension.MaterialsVariants: writer.WriteStringValue(k_MaterialsVariants); break;
-                case Extension.MeshoptCompression: writer.WriteStringValue(k_MeshoptCompression); break;
-                case Extension.MaterialsIor: writer.WriteStringValue(k_MaterialsIor); break;
-                case Extension.MaterialsSheen: writer.WriteStringValue(k_MaterialsSheen); break;
-                case Extension.MaterialsSpecular: writer.WriteStringValue(k_MaterialsSpecular); break;
-                case Extension.TextureWebP: writer.WriteStringValue(k_TextureWebP); break;
+                case Extension.DracoMeshCompression: return k_DracoMeshCompression;
+                case Extension.LightsPunctual: return k_LightsPunctual;
+                case Extension.MaterialsPbrSpecularGlossiness: return k_MaterialsPbrSpecularGlossiness;
+                case Extension.MaterialsTransmission: return k_MaterialsTransmission;
+                case Extension.MaterialsUnlit: return k_MaterialsUnlit;
+                case Extension.MeshGPUInstancing: return k_MeshGPUInstancing;
+                case Extension.MeshQuantization: return k_MeshQuantization;
+                case Extension.TextureBasisUniversal: return k_TextureBasisUniversal;
+                case Extension.TextureTransform: return k_TextureTransform;
+                case Extension.MaterialsClearcoat: return k_MaterialsClearcoat;
+                case Extension.MaterialsVariants: return k_MaterialsVariants;
+                case Extension.MeshoptCompression: return k_MeshoptCompression;
+                case Extension.MaterialsIor: return k_MaterialsIor;
+                case Extension.MaterialsSheen: return k_MaterialsSheen;
+                case Extension.MaterialsSpecular: return k_MaterialsSpecular;
+                case Extension.TextureWebP: return k_TextureWebP;
+                case Extension.AnimationPointer: return k_AnimationPointer;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -290,13 +333,13 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, LightType value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(LightType value)
         {
             switch (value)
             {
-                case LightType.Spot: writer.WriteStringValue(k_Spot); break;
-                case LightType.Directional: writer.WriteStringValue(k_Directional); break;
-                case LightType.Point: writer.WriteStringValue(k_Point); break;
+                case LightType.Spot: return k_Spot;
+                case LightType.Directional: return k_Directional;
+                case LightType.Point: return k_Point;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -324,15 +367,15 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, AnimationPath value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(AnimationPath value)
         {
             switch (value)
             {
-                case AnimationPath.Translation: writer.WriteStringValue(k_Translation); break;
-                case AnimationPath.Rotation: writer.WriteStringValue(k_Rotation); break;
-                case AnimationPath.Scale: writer.WriteStringValue(k_Scale); break;
-                case AnimationPath.Weights: writer.WriteStringValue(k_Weights); break;
-                case AnimationPath.Pointer: writer.WriteStringValue(k_Pointer); break;
+                case AnimationPath.Translation: return k_Translation;
+                case AnimationPath.Rotation: return k_Rotation;
+                case AnimationPath.Scale: return k_Scale;
+                case AnimationPath.Weights: return k_Weights;
+                case AnimationPath.Pointer: return k_Pointer;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }
@@ -355,13 +398,13 @@ namespace Unity.Cloud.Gltfast.Objects
             return false;
         }
 
-        protected override void WriteEnum(ref Utf8JsonWriter writer, Interpolation value, JsonSerializerOptions options)
+        protected override ReadOnlySpan<byte> GetUtf8(Interpolation value)
         {
             switch (value)
             {
-                case Interpolation.Linear: writer.WriteStringValue(k_Linear); break;
-                case Interpolation.Step: writer.WriteStringValue(k_Step); break;
-                case Interpolation.CubicSpline: writer.WriteStringValue(k_CubicSpline); break;
+                case Interpolation.Linear: return k_Linear;
+                case Interpolation.Step: return k_Step;
+                case Interpolation.CubicSpline: return k_CubicSpline;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(value), value, null);
             }

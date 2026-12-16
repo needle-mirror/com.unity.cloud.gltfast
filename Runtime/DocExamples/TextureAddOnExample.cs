@@ -75,7 +75,7 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
 
     abstract class ImageLoaderAddonInstance : ImportAddonInstance
     {
-        public override void Dispose() { }
+        protected override void Dispose(bool disposing) { }
 
         public override bool SupportsGltfExtension(string extensionName)
         {

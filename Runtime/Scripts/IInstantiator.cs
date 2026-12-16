@@ -24,7 +24,7 @@ namespace Unity.Cloud.Gltfast
         /// <summary>
         /// Starts creating a scene instance.
         /// Has to be called at first and concluded by calling
-        /// <see cref="EndScene"/>.
+        /// <see cref="IInstantiator{TScene}.EndScene"/>.
         /// </summary>
         /// <param name="name">Name of the scene</param>
         /// <param name="rootNodeIndices">Indices of root level nodes in scene</param>
@@ -133,14 +133,24 @@ namespace Unity.Cloud.Gltfast
             uint nodeIndex,
             uint lightIndex
         );
+    }
 
+    /// <summary>
+    /// An <see cref="IInstantiator"/> that concludes instantiation with a scene instance of type
+    /// <typeparamref name="TScene"/>.
+    /// </summary>
+    /// <typeparam name="TScene">Type of the resulting scene instance; must be a reference type.</typeparam>
+    public interface IInstantiator<out TScene> : IInstantiator
+        where TScene : class, ISceneInstance
+    {
         /// <summary>
         /// Is called at last, after all scene content has been created.
         /// Immediately afterwards the scene will be rendered, so use it to
         /// finally prepare the instance.
         /// </summary>
         /// <param name="rootNodeIndices">Indices of root level nodes in scene</param>
-        void EndScene(
+        /// <returns>The resulting scene instance.</returns>
+        TScene EndScene(
             IReadOnlyList<uint> rootNodeIndices
         );
     }

@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine.Scripting.APIUpdating;
 
@@ -15,8 +16,9 @@ namespace Unity.Cloud.Gltfast
     /// interleaved vertex data is.
     /// </summary>
     /// <remarks>
-    /// Instances are obtained from the import API and stay valid for as long as the memory they
-    /// view does. They can be used as fields in Burst compiled jobs.
+    /// Instances are obtained from the import API, or constructed over a
+    /// <see cref="NativeArray{T}"/>, and stay valid for as long as the memory they view does.
+    /// They can be used as fields in Burst compiled jobs.
     /// </remarks>
     /// <typeparam name="T">Element type</typeparam>
     [StructLayout(LayoutKind.Sequential)]
@@ -62,6 +64,20 @@ namespace Unity.Cloud.Gltfast
             m_ByteStride = byteStride;
         }
 #endif
+
+        /// <summary>
+        /// Creates a view of every element of a native array, valid for as long as the array is.
+        /// </summary>
+        /// <param name="array">Array to view.</param>
+        public ReadOnlyNativeStridedArray(NativeArray<T> array)
+        {
+            m_Buffer = array.GetUnsafeReadOnlyPtr();
+            m_Count = array.Length;
+            m_ByteStride = sizeof(T);
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+            m_Safety = NativeArrayUnsafeUtility.GetAtomicSafetyHandle(array);
+#endif
+        }
 
         /// <summary>
         /// Number of elements.

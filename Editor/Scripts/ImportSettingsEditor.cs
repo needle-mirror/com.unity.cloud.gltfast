@@ -41,6 +41,16 @@ namespace Unity.Cloud.Gltfast.Editor
             var foldout = new Foldout { text = "Textures", value = true };
             Utils.CreateProperties(foldout, properties);
             container.Add(foldout);
+
+            // A design-time import always keeps mesh data readable and re-normalizes bone weights, so the
+            // importer would offer settings that have no effect.
+            if (!importerContext)
+            {
+                var meshFoldout = new Foldout { text = "Meshes", value = true };
+                Utils.CreateProperty(meshFoldout, serializedObject.FindProperty($"{pathPrefix}meshDataHandling"));
+                Utils.CreateProperty(meshFoldout, serializedObject.FindProperty($"{pathPrefix}normalizeBoneWeights"));
+                container.Add(meshFoldout);
+            }
         }
     }
 }

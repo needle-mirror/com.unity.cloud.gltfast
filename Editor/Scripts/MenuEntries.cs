@@ -3,7 +3,6 @@
 
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using Unity.Cloud.Gltfast.Export;
 using UnityEditor;
@@ -244,7 +243,11 @@ namespace Unity.Cloud.Gltfast.Editor
                     ? SceneManager.GetActiveScene().name
                     : Selection.activeObject.name;
 
-                gameObjects = transforms.Select(x => x.gameObject).ToArray();
+                gameObjects = new GameObject[transforms.Length];
+                for (var i = 0; i < transforms.Length; i++)
+                {
+                    gameObjects[i] = transforms[i].gameObject;
+                }
                 return true;
             }
 

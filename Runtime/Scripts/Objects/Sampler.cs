@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using UnityEngine;
 using UnityEngine.Scripting.APIUpdating;
 
@@ -15,6 +20,8 @@ namespace Unity.Cloud.Gltfast.Objects
     [MovedFrom(true, sourceNamespace: "GLTFast.Schema", sourceAssembly: "glTFast")]
     public class Sampler : NamedObject, IAdditionalPropertyContainer
     {
+        internal static readonly Sampler Default = new();
+
         /// <summary>
         /// Magnification filter.
         /// Valid values correspond to WebGL enums: `9728` (NEAREST) and `9729` (LINEAR).
@@ -191,8 +198,12 @@ namespace Unity.Cloud.Gltfast.Objects
             image.wrapModeU = WrapU;
             image.wrapModeV = WrapV;
 
-            // Use the default filtering mode for textures that have no such specification in data
-            image.filterMode = ConvertFilterMode(
+            image.filterMode = GetFilterMode(defaultMinFilter, defaultMagFilter);
+        }
+
+        internal FilterMode GetFilterMode(MinFilterMode defaultMinFilter, MagFilterMode defaultMagFilter)
+        {
+            return ConvertFilterMode(
                 MinFilter == MinFilterMode.Undefined ? defaultMinFilter : MinFilter,
                 MagFilter == MagFilterMode.Undefined ? defaultMagFilter : MagFilter
             );

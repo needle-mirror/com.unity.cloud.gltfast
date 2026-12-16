@@ -29,6 +29,7 @@ namespace Unity.Cloud.Gltfast.Export
         GltfWriter m_Writer;
         IMaterialExport m_MaterialExport;
         GameObjectExportSettings m_Settings;
+        ICodeLogger m_Logger;
 
         /// <summary>
         /// Provides glTF export of GameObject based scenes and hierarchies.
@@ -36,19 +37,20 @@ namespace Unity.Cloud.Gltfast.Export
         /// <param name="exportSettings">Export settings</param>
         /// <param name="gameObjectExportSettings">GameObject export settings</param>
         /// <param name="materialExport">Provides material conversion</param>
-        /// <param name="deferAgent">Defer agent (&lt;see cref="IDeferAgent"/&gt;); decides when/if to preempt
-        /// export to preserve a stable frame rate.</param>
-        /// <param name="logger">Custom logger for reporting messages. Default behavior is inherited from the <see cref="Unity.Cloud.Gltfast.Export.GltfWriter(Unity.Cloud.Gltfast.Export.ExportSettings, Unity.Cloud.Gltfast.IDeferAgent, Unity.Cloud.Gltfast.Logging.ICodeLogger)"/> constructor that this method forwards to.</param>
+        /// <param name="frameBudget">Main-thread time the export may spend per frame, to preserve a stable frame
+        /// rate. Null means unlimited.</param>
+        /// <param name="logger">Custom logger for reporting messages. Default behavior is inherited from the <see cref="Unity.Cloud.Gltfast.Export.GltfWriter(Unity.Cloud.Gltfast.Export.ExportSettings, System.Nullable{Unity.Cloud.Gltfast.FrameBudget}, Unity.Cloud.Gltfast.Logging.ICodeLogger)"/> constructor that this method forwards to.</param>
         public GameObjectExport(
             ExportSettings exportSettings = null,
             GameObjectExportSettings gameObjectExportSettings = null,
             IMaterialExport materialExport = null,
-            IDeferAgent deferAgent = null,
+            FrameBudget? frameBudget = null,
             ICodeLogger logger = null
         )
         {
             m_Settings = gameObjectExportSettings ?? new GameObjectExportSettings();
-            m_Writer = new GltfWriter(exportSettings, deferAgent, logger);
+            m_Writer = new GltfWriter(exportSettings, frameBudget, logger);
+            m_Logger = logger;
             m_MaterialExport = materialExport ?? MaterialExport.GetDefaultMaterialExport();
         }
 
@@ -392,11 +394,9 @@ namespace Unity.Cloud.Gltfast.Export
                     {
                         if (!transformNodeId.TryGetValue(bone, out var boneNodeId))
                         {
-#if DEBUG
-                            Debug.LogError($"Skip skin on {transform.name}: No node ID for bone transform {bone.name} found!");
+                            m_Logger?.Error(LogCode.SkinJointNotFound, transform.name, bone.name);
                             joints = null;
                             break;
-#endif
                         }
                         joints.Add(boneNodeId);
                     }

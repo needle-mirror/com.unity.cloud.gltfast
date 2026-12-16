@@ -47,13 +47,11 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
 
         public async Task<ImageResult> LoadImageAsync(
             NativeArray<byte>.ReadOnly data,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings settings,
             CancellationToken cancellationToken
             )
         {
-            var texture = await WebP.Decode(data, linear, readable, cancellationToken);
+            var texture = await WebP.Decode(data, settings.Linear, settings.Readable, cancellationToken);
             return new ImageResult(texture, true);
         }
     }

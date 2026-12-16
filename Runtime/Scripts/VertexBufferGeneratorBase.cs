@@ -34,17 +34,24 @@ namespace Unity.Cloud.Gltfast
         protected VertexAttributeDescriptor[] m_Descriptors;
         protected BufferStore m_Buffers;
         protected ICodeLogger m_Logger;
+        protected readonly bool m_NormalizeBoneWeights;
 
-        protected VertexBufferGeneratorBase(int primitiveCount, BufferStore buffers, ICodeLogger logger)
+        protected VertexBufferGeneratorBase(
+            int primitiveCount,
+            BufferStore buffers,
+            ICodeLogger logger,
+            bool normalizeBoneWeights
+            )
         {
             m_Attributes = new Attributes[primitiveCount];
             m_Buffers = buffers;
             m_Logger = logger;
+            m_NormalizeBoneWeights = normalizeBoneWeights;
         }
 
         public abstract void AddPrimitive(Attributes att);
         public abstract void Initialize();
-        public abstract Task<bool> CreateVertexBufferAsync();
+        public abstract Task<bool> CreateVertexBufferAsync(Deferrer deferrer);
 
         public abstract void ApplyOnMesh(UnityEngine.Mesh msh, MeshUpdateFlags flags = MeshGeneratorBase.defaultMeshUpdateFlags);
         public abstract int VertexCount { get; }
@@ -160,7 +167,6 @@ namespace Unity.Cloud.Gltfast
                     {
                         if (ensureUnitLength)
                         {
-                            // TODO: test. did not have test files
                             var job = new ConvertNormalsInt16ToFloatInterleavedNormalizedJob
                             {
                                 input = input,
@@ -232,7 +238,6 @@ namespace Unity.Cloud.Gltfast
                     }
                     else
                     {
-                        // TODO: test positions. did not have test files
                         var job = new ConvertPositionsInt8ToFloatInterleavedJob
                         {
                             input = input,
@@ -258,7 +263,6 @@ namespace Unity.Cloud.Gltfast
                     ) == BufferAccessStatus.Success
                    )
                 {
-                    // TODO: test. did not have test files
                     if (normalized)
                     {
                         var job = new ConvertPositionsUInt8ToFloatInterleavedNormalizedJob
@@ -299,7 +303,7 @@ namespace Unity.Cloud.Gltfast
             void* input,
             int count,
             AccessorDataType inputType,
-            int? inputByteStride,
+            int inputByteStride,
             float4* output,
             int outputByteStride,
             bool normalized = false
@@ -313,7 +317,7 @@ namespace Unity.Cloud.Gltfast
                 {
                     var jobTangent = new ConvertTangentsFloatToFloatInterleavedJob
                     {
-                        inputByteStride = inputByteStride ?? sizeof(float4),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -326,7 +330,7 @@ namespace Unity.Cloud.Gltfast
                     Assert.IsTrue(normalized);
                     var jobTangent = new ConvertTangentsInt16ToFloatInterleavedNormalizedJob
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(short),
+                        inputByteStride = inputByteStride,
                         input = (short*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -339,7 +343,7 @@ namespace Unity.Cloud.Gltfast
                     Assert.IsTrue(normalized);
                     var jobTangent = new ConvertTangentsInt8ToFloatInterleavedNormalizedJob
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(sbyte),
+                        inputByteStride = inputByteStride,
                         input = (sbyte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -357,7 +361,44 @@ namespace Unity.Cloud.Gltfast
             return jobHandle;
         }
 
-        public static unsafe JobHandle? GetVector3SparseJob(
+        public static void CompleteAndDispose(NativeArray<JobHandle> handles)
+        {
+            foreach (var handle in handles)
+            {
+                handle.Complete();
+            }
+            handles.Dispose();
+        }
+
+        public static unsafe bool TryGetVector3SparseData(
+            BufferStore buffers,
+            Accessor accessor,
+            ICodeLogger logger,
+            out void* indexData,
+            out void* valueData
+        )
+        {
+            valueData = null;
+            var indicesStatus = buffers.GetAccessorSparseIndices(accessor, out indexData, out var outOfRangeIndex);
+            if (outOfRangeIndex.HasValue)
+            {
+                logger?.Error(LogCode.IndexOutOfRange, "accessor.sparse.indices", outOfRangeIndex.Value.ToString());
+                return false;
+            }
+            if (indicesStatus != BufferAccessStatus.Success)
+            {
+                logger?.Error(LogCode.BufferViewAccessFailed, GltfIndex.Describe(accessor.Sparse.Indices.BufferView));
+                return false;
+            }
+            if (buffers.GetAccessorSparseValues(accessor, 3, out valueData) != BufferAccessStatus.Success)
+            {
+                logger?.Error(LogCode.BufferViewAccessFailed, GltfIndex.Describe(accessor.Sparse.Values.BufferView));
+                return false;
+            }
+            return true;
+        }
+
+        public static unsafe JobHandle GetVector3SparseJob(
             void* indexBuffer,
             void* valueBuffer,
             int sparseCount,
@@ -381,7 +422,7 @@ namespace Unity.Cloud.Gltfast
                 result = output,
             };
 
-            JobHandle? jobHandle = job.Schedule(
+            var jobHandle = job.Schedule(
                 sparseCount,
                 GltfImport.DefaultBatchCount,
                 dependsOn: dependsOn ?? default(JobHandle)

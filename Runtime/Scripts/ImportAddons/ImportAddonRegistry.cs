@@ -46,6 +46,9 @@ namespace Unity.Cloud.Gltfast.Addons
             if (s_Addons == null)
             {
                 s_Addons = new List<ImportAddon>();
+#if DRACO_IS_RECENT
+                s_Addons.Add(new DracoAddon());
+#endif
 
                 // TODO: Register all default import add-ons
                 // TODO: Investigate if add-ons can be auto-registered via reflection

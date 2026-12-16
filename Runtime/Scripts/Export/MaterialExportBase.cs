@@ -209,7 +209,7 @@ namespace Unity.Cloud.Gltfast.Export
                 return new TextureInfo
                 {
                     Index = textureId,
-                    // TexCoord = 0 // TODO: figure out which UV set was used
+                    // TODO: figure out which UV set was used and set TexCoord
                 };
             }
             return null;
@@ -241,7 +241,7 @@ namespace Unity.Cloud.Gltfast.Export
                 var info = new NormalTextureInfo
                 {
                     Index = textureId,
-                    // TexCoord = 0 // TODO: figure out which UV set was used
+                    // TODO: figure out which UV set was used and set TexCoord
                 };
 
                 if (material.HasProperty(normalScalePropId))

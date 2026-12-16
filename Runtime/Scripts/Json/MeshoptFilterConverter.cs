@@ -4,8 +4,13 @@
 #if MESHOPT_IS_RECENT
 
 using System;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {

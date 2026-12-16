@@ -1,16 +1,12 @@
 // SPDX-FileCopyrightText: 2023 Unity Technologies and the glTFast authors
 // SPDX-License-Identifier: Apache-2.0
 
-using System.IO;
-using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Scripting.APIUpdating;
 
 namespace Unity.Cloud.Gltfast
 {
-    using Loading;
     using Logging;
-    using Materials;
 
     /// <summary>
     /// Base component for code-less loading of glTF files
@@ -18,34 +14,6 @@ namespace Unity.Cloud.Gltfast
     [MovedFrom(true, sourceNamespace: "GLTFast", sourceAssembly: "glTFast")]
     public class GltfAsset : GltfAssetBase
     {
-        /// <summary>
-        /// URL to load the glTF from
-        /// Loading local file paths works by prefixing them with "file://"
-        /// </summary>
-        public string Url
-        {
-            get => url;
-            set => url = value;
-        }
-
-        /// <summary>
-        /// Automatically load at start
-        /// </summary>
-        public bool LoadOnStartup
-        {
-            get => loadOnStartup;
-            set => loadOnStartup = value;
-        }
-
-        /// <summary>
-        /// Scene to load (-1 loads glTFs default scene)
-        /// </summary>
-        public int SceneId
-        {
-            get => sceneId;
-            set => sceneId = value;
-        }
-
         /// <summary>
         /// If true, the first animation clip starts playing right after instantiation.
         /// </summary>
@@ -55,112 +23,76 @@ namespace Unity.Cloud.Gltfast
             set => playAutomatically = value;
         }
 
-        /// <summary>
-        /// If true, url is treated as relative StreamingAssets path
-        /// </summary>
-        public bool StreamingAsset
-        {
-            get => streamingAsset;
-            set => streamingAsset = value;
-        }
-
-        /// <inheritdoc cref="Unity.Cloud.Gltfast.InstantiationSettings"/>
-        public InstantiationSettings InstantiationSettings
-        {
-            get => instantiationSettings;
-            set => instantiationSettings = value;
-        }
-
-        [SerializeField]
-        [Tooltip("URL to load the glTF from. Loading local file paths works by prefixing them with \"file://\"")]
-        string url;
-
-        [SerializeField]
-        [Tooltip("Automatically load at start.")]
-        bool loadOnStartup = true;
-
-        [SerializeField]
-        [Tooltip("Override scene to load (-1 loads glTFs default scene)")]
-        int sceneId = -1;
-
         [SerializeField]
         [Tooltip("If true, the first animation clip starts playing right after instantiation")]
         bool playAutomatically = true;
 
-        [SerializeField]
-        [Tooltip("If checked, url is treated as relative StreamingAssets path.")]
-        bool streamingAsset;
+        GameObjectSceneInstance m_SceneInstance;
 
-        [SerializeField]
-        InstantiationSettings instantiationSettings;
+        GameObjectInstantiator m_Instantiator;
+
+#if UNITY_ANIMATION
+        Animation m_LegacyAnimation;
+
+        bool IsLegacyAnimationCleared =>
+            m_SceneInstance == null && m_Instantiator == null && m_LegacyAnimation != null;
+#endif
 
         /// <summary>
         /// Latest scene's instance.
         /// </summary>
-        public GameObjectSceneInstance SceneInstance { get; protected set; }
-
-        /// <summary>
-        /// Final URL, considering all options (like <see cref="StreamingAsset"/>)
-        /// </summary>
-        // ReSharper disable once MemberCanBePrivate.Global
-        public string FullUrl => streamingAsset
-            ? Path.Combine(Application.streamingAssetsPath, url)
-            : url;
-
-        /// <summary>
-        /// Called at initialization phase
-        /// </summary>
-        protected virtual async void Start()
+        public GameObjectSceneInstance SceneInstance
         {
-            if (loadOnStartup && !string.IsNullOrEmpty(url))
+            get => m_SceneInstance;
+            protected set
             {
-                // Automatic load on startup
-                await LoadAsync(FullUrl);
+                m_SceneInstance = value;
+#if UNITY_ANIMATION
+                m_LegacyAnimation = value?.LegacyAnimation;
+#endif
             }
         }
 
         /// <inheritdoc />
-        public override async Task<bool> LoadAsync(
-            string gltfUrl,
-            IDownloadProvider downloadProvider = null,
-            IDeferAgent deferAgent = null,
-            IMaterialGenerator materialGenerator = null,
-            ICodeLogger logger = null
-            )
+        protected override IInstantiator<ISceneInstance> GetDefaultInstantiator(ICodeLogger logger)
         {
-            logger ??= ConsoleLogger.Instance;
-            var success = await base.LoadAsync(gltfUrl, downloadProvider, deferAgent, materialGenerator, logger);
-            if (success)
+#if UNITY_ANIMATION
+            if (IsLegacyAnimationCleared)
             {
-                if (deferAgent != null) await deferAgent.BreakPointAsync();
-                // Auto-Instantiate
-                if (sceneId >= 0)
-                {
-                    success = await InstantiateSceneAsync(sceneId, logger);
-                }
-                else
-                {
-                    success = await InstantiateAsync(logger);
-                }
+                DestroyImmediate(m_LegacyAnimation);
+                m_LegacyAnimation = null;
             }
-            return success;
+#endif
+            m_Instantiator = new GameObjectInstantiator(Importer, transform, logger, InstantiationSettings);
+            return m_Instantiator;
         }
 
         /// <inheritdoc />
-        protected override IInstantiator GetDefaultInstantiator(ICodeLogger logger)
+        protected override void PostInstantiation(ISceneInstance sceneInstance, bool success)
         {
-            return new GameObjectInstantiator(Importer, transform, logger, instantiationSettings);
-        }
-
-        /// <inheritdoc />
-        protected override void PostInstantiation(IInstantiator instantiator, bool success)
-        {
-            SceneInstance = (instantiator as GameObjectInstantiator)?.SceneInstance;
+#if UNITY_ANIMATION
+            var clearedLegacyAnimation = IsLegacyAnimationCleared ? m_LegacyAnimation : null;
+#endif
+            SceneInstance = sceneInstance as GameObjectSceneInstance;
+#if UNITY_ANIMATION
+            // An instantiation that failed after AddAnimation leaves no scene instance, but the component is on this GameObject.
+            if (m_LegacyAnimation == null)
+            {
+                m_LegacyAnimation = m_Instantiator == null
+                    ? clearedLegacyAnimation
+                    : m_Instantiator.SceneInstance?.LegacyAnimation;
+            }
+#endif
+            if (sceneInstance != null && SceneInstance == null)
+            {
+                Importer?.Logger?.Error(
+                    $"{nameof(SceneInstance)} stays null: expected a {nameof(GameObjectSceneInstance)}, got {sceneInstance.GetType().Name}.");
+            }
 #if UNITY_ANIMATION
             if (playAutomatically)
                 SceneInstance?.LegacyAnimation?.Play();
 #endif
-            base.PostInstantiation(instantiator, success);
+            base.PostInstantiation(sceneInstance, success);
         }
 
         /// <inheritdoc />
@@ -171,12 +103,13 @@ namespace Unity.Cloud.Gltfast
                 Destroy(child.gameObject);
             }
 #if UNITY_ANIMATION
-            if (SceneInstance?.LegacyAnimation != null)
+            if (m_LegacyAnimation != null)
             {
-                Destroy(SceneInstance.LegacyAnimation);
+                Destroy(m_LegacyAnimation);
             }
 #endif
-            SceneInstance = null;
+            m_SceneInstance = null;
+            m_Instantiator = null;
         }
     }
 }

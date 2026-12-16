@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {
@@ -61,6 +65,12 @@ namespace Unity.Cloud.Gltfast.Objects
         /// <exception cref="InvalidOperationException">This value is of a kind other than
         /// <see cref="ValueKind.True"/> or <see cref="ValueKind.False"/>.</exception>
         public bool GetBoolean() => m_Element.GetBoolean();
+
+        /// <summary>Gets this value as JSON, verbatim.</summary>
+        /// <returns>The JSON, with numbers in their original formatting and strings quoted.</returns>
+        /// <remarks>The only accessor that is not kind-specific and does not lose information. Object
+        /// property order is that of the parsed value.</remarks>
+        public string GetRawText() => m_Element.GetRawText();
 
         /// <summary>Gets the value of the object property named <paramref name="key"/>.</summary>
         /// <param name="key">The property name.</param>

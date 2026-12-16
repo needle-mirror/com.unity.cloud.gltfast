@@ -6,8 +6,13 @@ using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Text;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using Unity.Collections;
 
 namespace Unity.Cloud.Gltfast.Objects

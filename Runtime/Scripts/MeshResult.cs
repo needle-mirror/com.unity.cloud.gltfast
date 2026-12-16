@@ -21,31 +21,23 @@ namespace Unity.Cloud.Gltfast
         /// <summary>Original glTF mesh primitive index per sub-mesh</summary>
         public readonly int[] primitiveIndices;
 
-        /// <summary>glTF material index per sub-mesh</summary>
-        public readonly int?[] materialIndices;
-
         /// <summary>Converted Unity Mesh</summary>
         public readonly UnityEngine.Mesh mesh;
-
-        // public readonly Dictionary<Extension, object> extensionData;
 
         /// <summary>
         /// MeshResult Constructor
         /// </summary>
         /// <param name="meshIndex">Original glTF mesh index</param>
         /// <param name="primitiveIndices">Original glTF mesh primitive index per sub-mesh</param>
-        /// <param name="materialIndices">glTF material index per sub-mesh</param>
         /// <param name="mesh">Converted Unity Mesh</param>
         public MeshResult(
             int meshIndex,
             int[] primitiveIndices,
-            int?[] materialIndices,
             UnityEngine.Mesh mesh
             )
         {
             this.meshIndex = meshIndex;
             this.primitiveIndices = primitiveIndices;
-            this.materialIndices = materialIndices;
             this.mesh = mesh;
         }
     }

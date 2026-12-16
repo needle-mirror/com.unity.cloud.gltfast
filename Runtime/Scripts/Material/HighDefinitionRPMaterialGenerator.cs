@@ -46,7 +46,7 @@ namespace Unity.Cloud.Gltfast.Materials
         public const string MetallicStackLitShaderGuid = "429ab83ee9ef05b4f8a76e58ea5d5ad4";
 #endif
         /// <summary>Name of the stack lit shader graph used for advanced PBR materials</summary>
-        public const string MetallicStackLitShader = "glTF-pbrMetallicRoughnessStackLit";
+        public const string MetallicStackLitShader = "pbrMetallicRoughnessStackLit";
 
         static bool s_MetallicStackLitShaderQueried;
         static Shader s_MetallicStackLitShader;

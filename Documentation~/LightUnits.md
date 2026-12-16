@@ -20,14 +20,6 @@ An additional problem is, hardly any glTF viewer that lacks exposure control adj
 
 *Unity glTFast* lets you multiply light intensities by an arbitrary factor (which defaults to 1.0) to make them fit your scene's lighting.
 
-#### Physically Plausible Values in exposure-unaware Render Pipelines
-
-TODO: Write guide how to get a correct light intensity scale factor
-
-#### Physically Implausible Values in exposure-aware Render Pipelines
-
-TODO: Write guide how to get a correct light intensity scale factor
-
 ### Reference Values
 
 Here are some light intensity reference values. You may also consult the High Definition Render Pipeline's documentation about [Physical light units][hdrp-plu].

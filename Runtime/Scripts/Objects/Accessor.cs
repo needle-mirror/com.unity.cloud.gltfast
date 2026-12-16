@@ -3,8 +3,13 @@
 
 using System;
 using System.Collections.Generic;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Assertions;
@@ -278,10 +283,11 @@ namespace Unity.Cloud.Gltfast.Objects
         }
 
         /// <summary>
-        /// True if the accessor is <a href="https://www.khronos.org/registry/glTF/specs/2.0/glTF-2.0.html#sparse-accessors">sparse</a>
+        /// True if the accessor is <a href="https://www.khronos.org/registry/glTF/specs/2.0/glTF-2.0.html#sparse-accessors">sparse</a>,
+        /// which requires its <see cref="Sparse"/> to have both indices and values.
         /// </summary>
         [JsonIgnore]
-        public bool IsSparse => Sparse != null;
+        public bool IsSparse => Sparse is { Indices: not null, Values: not null };
 
         /// <summary>
         /// Byte size of one element

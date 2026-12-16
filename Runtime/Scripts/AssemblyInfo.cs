@@ -3,7 +3,6 @@
 
 using System.Runtime.CompilerServices;
 
-[assembly: InternalsVisibleTo("glTF-test-framework.Tests")] // TODO: Remove once those tests are no longer used.\
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Dots")]
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Editor.Tests")]
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Editor")]

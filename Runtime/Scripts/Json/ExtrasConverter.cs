@@ -3,9 +3,15 @@
 
 using System;
 using System.Collections.Generic;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
 using Unity.Cloud.Gltfast.Text.Json.Serialization.Metadata;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {
@@ -62,6 +68,10 @@ namespace Unity.Cloud.Gltfast.Objects
     /// </remarks>
     sealed class ExtrasConverter : ExtrasConverterBase<ExtrasContainer>
     {
+        // Stateless, so one instance serves the property-level attribute and the direct calls from
+        // ExtrasContainer.TryGetRawUtf8/TryParse alike.
+        internal static readonly ExtrasConverter Shared = new();
+
         protected override ExtrasContainer ReadObject(ref Utf8JsonReader reader, JsonSerializerOptions options)
         {
             Dictionary<string, JsonElement> data = null;
@@ -108,6 +118,8 @@ namespace Unity.Cloud.Gltfast.Objects
     /// </remarks>
     sealed class MeshExtrasConverter : ExtrasConverterBase<MeshExtras>
     {
+        internal static readonly MeshExtrasConverter Shared = new();
+
         // A single converter instance is shared by every thread deserializing through the same
         // context, so this stays stateless. JsonSerializerOptions caches the JsonTypeInfo itself and
         // is thread-safe, making a local cache both redundant and racy.

@@ -1,11 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Unity Technologies and the glTFast authors
 // SPDX-License-Identifier: Apache-2.0
 
-#if !UNITY_WEBGL || UNITY_EDITOR
-// Depicts whether managed scripting threads are available.
-#define GLTFAST_THREADS
-#endif
-
 #if KTX_IS_RECENT
 #define KTX_IS_ENABLED
 #elif KTX_IS_INSTALLED
@@ -40,7 +35,11 @@ using Unity.Cloud.Gltfast.Loading;
 using Unity.Cloud.Gltfast.Logging;
 using Unity.Cloud.Gltfast.Materials;
 using Unity.Cloud.Gltfast.Objects;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
+#endif
 #if MESHOPT_IS_ENABLED
 using Meshoptimizer;
 #endif
@@ -128,16 +127,17 @@ namespace Unity.Cloud.Gltfast
             Extension.MeshGPUInstancing,
             Extension.LightsPunctual,
             Extension.MaterialsClearcoat,
+#if UNITY_ANIMATION || GLTFAST_ANIMATION
+            Extension.AnimationPointer,
+#endif
         };
 
-        static IDeferAgent s_DefaultDeferAgent;
         static MeshComparer s_MeshComparer = new();
 
         /// <summary>Logger used by this glTF import instance.</summary>
         public ICodeLogger Logger => m_Context.Logger;
 
-        /// <summary>Defer agent used by this glTF import instance.</summary>
-        public IDeferAgent DeferAgent => m_Context.DeferAgent;
+        internal Deferrer Deferrer => m_Context.Deferrer;
 
         ImportContext m_Context;
 
@@ -205,6 +205,9 @@ namespace Unity.Cloud.Gltfast
 
         List<IDataInstanceApplierFactory> m_DataInstanceApplierFactories;
 
+        bool m_Loading;
+        bool m_Disposed;
+
 #if UNITY_EDITOR
         /// <summary>
         /// Required for Editor import only to preserve default/fallback materials
@@ -226,71 +229,28 @@ namespace Unity.Cloud.Gltfast
         /// Constructs a GltfImport instance with injectable customization objects.
         /// </summary>
         /// <param name="downloadProvider">Provides file access or download customization</param>
-        /// <param name="deferAgent">Provides custom update loop behavior for better frame rate control</param>
+        /// <param name="frameBudget">Main-thread time this import may spend per frame. Null follows
+        /// <see cref="FrameBudget.Default"/>.</param>
         /// <param name="materialGenerator">Provides custom glTF to Unity material conversion</param>
         /// <param name="logger">Custom logger for reporting messages. Defaults to the shared <see cref="Unity.Cloud.Gltfast.Logging.ConsoleLogger.Instance"/> (writes to Unity's Console) when <c>null</c> is passed. Pass <see cref="Unity.Cloud.Gltfast.Logging.NullLogger.Instance"/> (or <c>new NullLogger()</c>) to suppress all output.</param>
         public GltfImport(
             IDownloadProvider downloadProvider = null,
-            IDeferAgent deferAgent = null,
+            FrameBudget? frameBudget = null,
             IMaterialGenerator materialGenerator = null,
             ICodeLogger logger = null
             )
         {
-            if (deferAgent == null)
-            {
-                if (s_DefaultDeferAgent == null
-                    || (s_DefaultDeferAgent is UnityEngine.Object agent && agent == null) // Cast to Object to enforce Unity Object's null check (is MonoBehavior alive?)
-                    )
-                {
-                    var defaultDeferAgentGameObject = new GameObject("glTF-StableFramerate");
-                    // Keep it across scene loads
-                    UnityEngine.Object.DontDestroyOnLoad(defaultDeferAgentGameObject);
-                    SetDefaultDeferAgent(defaultDeferAgentGameObject.AddComponent<TimeBudgetPerFrameDeferAgent>());
-                    // Adding a DefaultDeferAgent component will make it un-register via <see cref="UnsetDefaultDeferAgent"/>
-                    defaultDeferAgentGameObject.AddComponent<DefaultDeferAgent>();
-                }
-                deferAgent = s_DefaultDeferAgent;
-            }
             m_MaterialGenerator = materialGenerator ?? MaterialGenerator.GetDefaultMaterialGenerator();
 
             m_Context = new ImportContext(
                 downloadProvider ?? new DefaultDownloadProvider(),
                 logger is NullLogger ? null : (logger ?? ConsoleLogger.Instance),
-                deferAgent
+                new Deferrer(frameBudget)
                 );
 
             m_BufferStore = new BufferStore(m_Context, TrackBufferMemoryOwner, DisposeVolatileMemoryOwners);
 
             ImportAddonRegistry.InjectAllAddons(this);
-        }
-
-        /// <summary>
-        /// Sets the default <see cref="IDeferAgent"/> for subsequently
-        /// generated GltfImport instances.
-        /// </summary>
-        /// <param name="deferAgent">New default <see cref="IDeferAgent"/></param>
-        public static void SetDefaultDeferAgent(IDeferAgent deferAgent)
-        {
-#if DEBUG
-            if (s_DefaultDeferAgent != null && s_DefaultDeferAgent != deferAgent)
-            {
-                Debug.LogWarning("GltfImport.defaultDeferAgent got overruled! Make sure there is only one default at any time", deferAgent as UnityEngine.Object);
-            }
-#endif
-            s_DefaultDeferAgent = deferAgent;
-        }
-
-        /// <summary>
-        /// Allows un-registering default <see cref="IDeferAgent"/>.
-        /// For example if it's no longer available.
-        /// </summary>
-        /// <param name="deferAgent"><see cref="IDeferAgent"/> in question</param>
-        public static void UnsetDefaultDeferAgent(IDeferAgent deferAgent)
-        {
-            if (s_DefaultDeferAgent == deferAgent)
-            {
-                s_DefaultDeferAgent = null;
-            }
         }
 
         /// <summary>
@@ -368,7 +328,7 @@ namespace Unity.Cloud.Gltfast
             )
         {
             m_Settings = importSettings ?? new ImportSettings();
-            return await LoadFromUri(url, cancellationToken);
+            return await LoadFromUri(UriHelper.GetAbsoluteUri(url), cancellationToken);
         }
 
         [Obsolete("Load has been renamed to LoadAsync. (UnityUpgradable) -> LoadAsync(*)", true)]
@@ -436,9 +396,11 @@ namespace Unity.Cloud.Gltfast
         /// <remarks>
         /// <paramref name="data"/> is not copied. The caller keeps ownership of it and has to keep it
         /// allocated and unmodified until the returned <see cref="Task{TResult}"/> completed. glTFast reads
-        /// from it throughout loading, potentially from worker threads. Disposing the underlying
-        /// <see cref="NativeArray{T}"/> before that results in undefined behavior (a safety check
-        /// exception in the Unity Editor, invalid reads otherwise).
+        /// from it throughout loading, potentially from worker threads. A lease taken through
+        /// <see cref="LeaseBufferData"/> or <see cref="IBufferDataConsumer"/> reads from it as well, so it
+        /// has to outlive every lease. Disposing the underlying <see cref="NativeArray{T}"/> before the
+        /// <see cref="Task{TResult}"/> completed and every lease is disposed results in undefined behavior
+        /// (a safety check exception in the Unity Editor, invalid reads otherwise).
         /// </remarks>
         public async Task<bool> LoadAsync(
             NativeArray<byte>.ReadOnly data,
@@ -484,6 +446,11 @@ namespace Unity.Cloud.Gltfast
             CancellationToken cancellationToken = default
             )
         {
+            if (m_Disposed)
+            {
+                return StopLoadOnDisposedImport();
+            }
+
             await using var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read);
             var result = await LoadStreamAsync(fs, uri, importSettings, cancellationToken);
             return result;
@@ -514,6 +481,11 @@ namespace Unity.Cloud.Gltfast
             ImportSettings importSettings = null,
             CancellationToken cancellationToken = default)
         {
+            if (m_Disposed)
+            {
+                return StopLoadOnDisposedImport();
+            }
+
             if (!stream.CanRead)
             {
                 Logger?.Error(LogCode.StreamError, "Not readable");
@@ -550,7 +522,7 @@ namespace Unity.Cloud.Gltfast
                     Logger?.Error("glb exceeds 2GB limit.");
                     return false;
                 }
-                if (length > stream.Length)
+                if (length < firstBytes.Length + glbHeader.Length || length > stream.Length)
                 {
                     Logger?.Error(LogCode.UnexpectedEndOfContent);
                     return false;
@@ -632,6 +604,7 @@ namespace Unity.Cloud.Gltfast
             )
         {
             var success = false;
+            m_Loading = true;
             try
             {
                 m_Settings = importSettings ?? new ImportSettings();
@@ -658,6 +631,10 @@ namespace Unity.Cloud.Gltfast
                 DisposeVolatileData();
             }
 
+            if (m_Disposed)
+            {
+                Logger?.Info(LogCode.DisposedDuringLoad);
+            }
             LoadingError = !success;
             LoadingDone = true;
             return success;
@@ -669,17 +646,16 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         /// <param name="parent">Transform that the scene will get parented to</param>
         /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
-        /// <returns>True if the main scene was instantiated or was not set. False in case of errors.</returns>
+        /// <returns>The instantiated <see cref="GameObjectSceneInstance"/>, or <c>null</c> if nothing was
+        /// instantiated (in case of errors, or when the glTF defines no main scene).</returns>
         /// <exception cref="OperationCanceledException">Thrown when cancelled before completion.</exception>
         /// <seealso cref="DefaultSceneIndex"/>
-        public async Task<bool> InstantiateMainSceneAsync(
+        public async Task<GameObjectSceneInstance> InstantiateMainSceneAsync(
             Transform parent,
             CancellationToken cancellationToken = default
             )
         {
-            var instantiator = new GameObjectInstantiator(this, parent);
-            var success = await InstantiateMainSceneAsync(instantiator, cancellationToken);
-            return success;
+            return await InstantiateMainSceneAsync(new GameObjectInstantiator(this, parent), cancellationToken);
         }
 
         /// <summary>
@@ -688,15 +664,18 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         /// <param name="instantiator">Instantiator implementation; Receives and processes the scene data</param>
         /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
-        /// <returns>True if the main scene was instantiated or was not set. False in case of errors.</returns>
+        /// <typeparam name="TScene">Type of the resulting scene instance.</typeparam>
+        /// <returns>The instantiated scene, or <c>null</c> in case of errors and when the glTF defines no main
+        /// scene, which per glTF 2.0 specification is not an error.</returns>
         /// <exception cref="OperationCanceledException">Thrown when cancelled before completion.</exception>
         /// <seealso cref="DefaultSceneIndex"/>
-        public async Task<bool> InstantiateMainSceneAsync(
-            IInstantiator instantiator,
+        public async Task<TScene> InstantiateMainSceneAsync<TScene>(
+            IInstantiator<TScene> instantiator,
             CancellationToken cancellationToken = default
             )
+            where TScene : class, ISceneInstance
         {
-            if (!LoadingDone || LoadingError) return false;
+            if (!LoadingDone || LoadingError) return null;
             // According to glTF specification, loading nothing is
             // the correct behavior
             if (!Root.Scene.HasValue)
@@ -704,7 +683,7 @@ namespace Unity.Cloud.Gltfast
 #if DEBUG
                 Debug.LogWarning("glTF has no (main) scene defined. No scene will be instantiated.");
 #endif
-                return true;
+                return null;
             }
             return await InstantiateSceneAsync(instantiator, Root.Scene.Value, cancellationToken);
         }
@@ -715,21 +694,22 @@ namespace Unity.Cloud.Gltfast
         /// <param name="parent">Transform that the scene will get parented to</param>
         /// <param name="sceneIndex">Index of the scene to be instantiated</param>
         /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
-        /// <returns>True if the scene was instantiated. False in case of errors.</returns>
+        /// <returns>The instantiated <see cref="GameObjectSceneInstance"/>, or <c>null</c> in case of errors.</returns>
         /// <exception cref="OperationCanceledException">Thrown when cancelled before completion.</exception>
         /// <seealso cref="SceneCount"/>
         /// <seealso cref="GetSceneName"/>
-        public async Task<bool> InstantiateSceneAsync(
+        public async Task<GameObjectSceneInstance> InstantiateSceneAsync(
             Transform parent,
             int sceneIndex = 0,
             CancellationToken cancellationToken = default
             )
         {
-            if (!LoadingDone || LoadingError) return false;
-            if (sceneIndex < 0 || sceneIndex >= Root.Scenes.Count) return false;
-            var instantiator = new GameObjectInstantiator(this, parent);
-            var success = await InstantiateSceneAsync(instantiator, sceneIndex, cancellationToken);
-            return success;
+            if (!LoadingDone || LoadingError) return null;
+            if (sceneIndex < 0 || sceneIndex >= SceneCount) return null;
+            return await InstantiateSceneAsync(
+                new GameObjectInstantiator(this, parent),
+                sceneIndex,
+                cancellationToken);
         }
 
         /// <summary>
@@ -738,28 +718,29 @@ namespace Unity.Cloud.Gltfast
         /// <param name="instantiator">Instantiator implementation; Receives and processes the scene data</param>
         /// <param name="sceneIndex">Index of the scene to be instantiated</param>
         /// <param name="cancellationToken">Token to submit cancellation requests. The default value is None.</param>
-        /// <returns>True if the scene was instantiated. False in case of errors.</returns>
+        /// <typeparam name="TScene">Type of the resulting scene instance.</typeparam>
+        /// <returns>The instantiated scene, or <c>null</c> in case of errors.</returns>
         /// <exception cref="OperationCanceledException">Thrown when cancelled before completion.</exception>
         /// <seealso cref="SceneCount"/>
         /// <seealso cref="GetSceneName"/>
-        public async Task<bool> InstantiateSceneAsync(
-            IInstantiator instantiator,
+        public async Task<TScene> InstantiateSceneAsync<TScene>(
+            IInstantiator<TScene> instantiator,
             int sceneIndex = 0,
             CancellationToken cancellationToken = default
             )
+            where TScene : class, ISceneInstance
         {
-            if (!LoadingDone || LoadingError) return false;
-            if (sceneIndex < 0 || sceneIndex >= Root.Scenes.Count) return false;
+            if (!LoadingDone || LoadingError) return null;
+            if (sceneIndex < 0 || sceneIndex >= SceneCount) return null;
             try
             {
-                await InstantiateSceneInternal(instantiator, sceneIndex, cancellationToken);
+                return await InstantiateSceneInternal(instantiator, sceneIndex, cancellationToken);
             }
             catch (OperationCanceledException e)
             {
                 Logger?.Info(LogCode.OperationCanceled, e.Message);
                 throw;
             }
-            return true;
         }
 
         /// <summary>
@@ -784,13 +765,22 @@ namespace Unity.Cloud.Gltfast
         /// Frees up memory by disposing all sub assets.
         /// There can be no instantiation or other element access afterwards.
         /// </summary>
+        /// <remarks>
+        /// Disposing while a load is running stops that load, which then returns <c>false</c>.
+        /// </remarks>
         public void Dispose()
         {
-            DisposeRequiredForInstantiationData();
+            m_Disposed = true;
 
-            m_BufferStore?.ForceDispose();
-
-            m_Addons?.Dispose();
+            // During a load, jobs may still read buffer memory and write accessor data, and
+            // add-on callbacks may be running, so the load releases them once it ends.
+            if (!m_Loading)
+            {
+                // Add-ons go first, so ForceDispose doesn't count a lease an add-on still holds.
+                m_Addons?.Dispose();
+                DisposeRequiredForInstantiationData();
+                m_BufferStore?.ForceDispose();
+            }
 
             m_NodeNames = null;
 
@@ -963,7 +953,8 @@ namespace Unity.Cloud.Gltfast
         public IReadOnlyCollection<UnityEngine.Mesh> Meshes => m_Meshes;
 
         /// <summary>
-        /// Imported Unity Mesh count. A single glTF mesh is converted into one or more Unity Meshes.
+        /// Imported Unity Mesh count. A single glTF mesh is converted into one or more Unity Meshes, or into
+        /// none when an import add-on omits all of its mesh primitives (see <see cref="IMeshGenerator"/>).
         /// </summary>
         /// <param name="meshIndex">glTF mesh index.</param>
         /// <returns>Number of imported Unity meshes.</returns>
@@ -977,7 +968,7 @@ namespace Unity.Cloud.Gltfast
         /// Iterates all imported Unity meshes of a glTF mesh.
         /// </summary>
         /// <param name="meshIndex">glTF mesh index.</param>
-        /// <returns>Iteration over one or more Unity meshes.</returns>
+        /// <returns>Iteration over the Unity meshes, as many as <see cref="GetMeshCount"/> reports.</returns>
         /// <seealso cref="GetMeshCount"/>
         public IEnumerable<UnityEngine.Mesh> GetMeshes(int meshIndex)
         {
@@ -989,15 +980,22 @@ namespace Unity.Cloud.Gltfast
 
         /// <summary>
         /// Gets a specific Unity mesh of a glTF mesh.
-        /// A single glTF mesh is converted into one or more Unity Meshes, so <paramref name="meshNumeration" /> is
-        /// required to depict which exact one.
+        /// A single glTF mesh is converted into one or more Unity Meshes, or into none when an import add-on omits
+        /// all of its mesh primitives, so <paramref name="meshNumeration" /> is required to depict which exact one.
         /// </summary>
         /// <param name="meshIndex">glTF mesh index.</param>
-        /// <param name="meshNumeration">Per glTF mesh <see cref="MeshResult"/> numeration. A glTF mesh is converted
-        /// into one or more MeshResults which are numbered consecutively.</param>
-        /// <returns>An imported Unity mesh.</returns>
+        /// <param name="meshNumeration">Per glTF mesh <see cref="MeshResult"/> numeration, lower than
+        /// <see cref="GetMeshCount"/>. A glTF mesh is converted into MeshResults which are numbered
+        /// consecutively.</param>
+        /// <returns>An imported Unity mesh, or <see langword="null"/> when <paramref name="meshNumeration"/> is
+        /// negative or not lower than <see cref="GetMeshCount"/>, as on a glTF mesh whose mesh primitives are all
+        /// omitted.</returns>
         public UnityEngine.Mesh GetMesh(int meshIndex, int meshNumeration)
         {
+            if (meshNumeration < 0 || meshNumeration >= GetMeshCount(meshIndex))
+            {
+                return null;
+            }
             return m_MeshAssignments.GetValue(meshIndex, meshNumeration).mesh;
         }
 
@@ -1066,8 +1064,15 @@ namespace Unity.Cloud.Gltfast
         }
 
         /// <inheritdoc />
+        /// <returns>Corresponding materials variants slots, or <see langword="null"/> when none of the mesh
+        /// primitives has materials variants, or when <paramref name="meshNumeration"/> is negative or not lower
+        /// than <see cref="GetMeshCount"/>.</returns>
         public IMaterialsVariantsSlot[] GetMaterialsVariantsSlots(int meshIndex, int meshNumeration)
         {
+            if (meshNumeration < 0 || meshNumeration >= GetMeshCount(meshIndex))
+            {
+                return null;
+            }
             List<IMaterialsVariantsSlot> materialSlots = null;
             var meshResult = m_MeshAssignments.GetValue(meshIndex, meshNumeration);
             foreach (var primitiveIndex in meshResult.primitives)
@@ -1213,9 +1218,8 @@ namespace Unity.Cloud.Gltfast
             CancellationToken cancellationToken
             )
         {
-#if GLTFAST_THREADS
             var predictedTime = destination.Length / (float)k_MemCopySpeed;
-            if (DeferAgent.ShouldDefer(predictedTime))
+            if (PlatformCapabilities.ThreadsSupported && Deferrer.ShouldDefer(predictedTime))
             {
                 try
                 {
@@ -1227,7 +1231,6 @@ namespace Unity.Cloud.Gltfast
                 }
                 return;
             }
-#endif // GLTFAST_THREADS
             await CopyStreamToMemoryAsync(source, destination);
         }
 
@@ -1247,7 +1250,10 @@ namespace Unity.Cloud.Gltfast
                 int read;
                 try
                 {
-                    read = await source.ReadAsync(mem, cancellationToken);
+                    read = await source.ReadAsync(
+                        mem,
+                        PlatformCapabilities.FullExceptionSupport ? cancellationToken : default
+                        );
                 }
                 catch (OperationCanceledException)
                 {
@@ -1265,10 +1271,7 @@ namespace Unity.Cloud.Gltfast
                 Profiler.EndSample();
 
                 // Reads that complete synchronously (e.g. from a MemoryStream) never yield on their own.
-                if (DeferAgent.ShouldDefer(read / (float)k_MemCopySpeed))
-                {
-                    await Task.Yield();
-                }
+                await Deferrer.YieldAsync(read / (float)k_MemCopySpeed, cancellationToken);
             }
         }
 
@@ -1285,10 +1288,10 @@ namespace Unity.Cloud.Gltfast
             {
                 start += read;
                 bytesToWrite -= read;
-                if (bytesToWrite > 0 && DeferAgent.ShouldDefer(bufferSize / (float)k_MemCopySpeed))
+                if (bytesToWrite > 0 && Deferrer.ShouldDefer(bufferSize / (float)k_MemCopySpeed))
                 {
                     Profiler.EndSample();
-                    await Task.Yield();
+                    await Deferrer.YieldAsync(bufferSize / (float)k_MemCopySpeed);
                     Profiler.BeginSample("CopyStreamToMemoryAsync");
                 }
             }
@@ -1303,9 +1306,15 @@ namespace Unity.Cloud.Gltfast
 
         async Task<bool> LoadFromUri(Uri url, CancellationToken cancellationToken)
         {
+            if (m_Disposed)
+            {
+                return StopLoadOnDisposedImport();
+            }
+
             BaseUri = UriHelper.GetBaseUri(url);
             var success = true;
             IDownload download = null;
+            m_Loading = true;
             try
             {
                 cancellationToken.ThrowIfCancellationRequestedWithTracking();
@@ -1332,6 +1341,7 @@ namespace Unity.Cloud.Gltfast
                 else
                 {
                     Logger?.Error(LogCode.Download, download.Error, url.ToString());
+                    download.Dispose();
                 }
             }
             catch (OperationCanceledException e)
@@ -1351,6 +1361,10 @@ namespace Unity.Cloud.Gltfast
                 DisposeVolatileData();
             }
 
+            if (m_Disposed)
+            {
+                Logger?.Info(LogCode.DisposedDuringLoad);
+            }
             LoadingError = !success;
             LoadingDone = true;
             return success;
@@ -1364,6 +1378,7 @@ namespace Unity.Cloud.Gltfast
         )
         {
             var success = false;
+            m_Loading = true;
             try
             {
                 m_Settings = importSettings ?? new ImportSettings();
@@ -1388,6 +1403,10 @@ namespace Unity.Cloud.Gltfast
                 DisposeVolatileData();
             }
 
+            if (m_Disposed)
+            {
+                Logger?.Info(LogCode.DisposedDuringLoad);
+            }
             LoadingError = !success;
             LoadingDone = true;
             return success;
@@ -1401,6 +1420,7 @@ namespace Unity.Cloud.Gltfast
         {
             var success = true;
             BaseUri = UriHelper.GetBaseUri(uri);
+            m_Loading = true;
             try
             {
                 m_Settings = importSettings ?? new ImportSettings();
@@ -1424,6 +1444,10 @@ namespace Unity.Cloud.Gltfast
                 DisposeVolatileData();
             }
 
+            if (m_Disposed)
+            {
+                Logger?.Info(LogCode.DisposedDuringLoad);
+            }
             LoadingError = !success;
             LoadingDone = true;
             return success;
@@ -1435,6 +1459,11 @@ namespace Unity.Cloud.Gltfast
             var success = await m_BufferStore.WaitForBufferDownloads(cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequestedWithTracking();
+
+            if (m_Disposed)
+            {
+                return false;
+            }
 
 #if MESHOPT_IS_ENABLED
             if (success)
@@ -1456,11 +1485,17 @@ namespace Unity.Cloud.Gltfast
             using var bufferData = m_BufferStore.AcquireLease();
             foreach (var addon in addons)
             {
-                if (!await addon.ConsumeBufferDataAsync(bufferData, cancellationToken))
+                // Consumers may do synchronous work before their first await, so each starts within the budget.
+                await Deferrer.YieldAsync(cancellationToken);
+                if (!await addon.ConsumeBufferDataGovernedAsync(m_Context, bufferData, cancellationToken))
                 {
                     return false;
                 }
                 cancellationToken.ThrowIfCancellationRequestedWithTracking();
+                if (m_Disposed)
+                {
+                    return false;
+                }
             }
 
             return true;
@@ -1471,9 +1506,11 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         /// <remarks>
         /// The returned lease keeps the buffer memory alive until it is disposed, so dispose it as
-        /// soon as the data is no longer needed. Buffer data only exists from the moment a glTF's
-        /// buffers were loaded; a lease taken before or after that reports
-        /// <see cref="BufferAccessStatus.BufferUnavailable"/> on every request.
+        /// soon as the data is no longer needed. A caller-owned <see cref="NativeArray{T}"/> passed to
+        /// <c>LoadAsync</c> is the exception: the lease reads from it without keeping it alive, so it has to
+        /// outlive the lease. Buffer data only exists from the moment a glTF's buffers were loaded; a lease
+        /// taken before or after that reports <see cref="BufferAccessStatus.BufferUnavailable"/> on every
+        /// request.
         /// </remarks>
         /// <returns>Read access to the asset's buffer data.</returns>
         public IGltfBufferData LeaseBufferData()
@@ -1529,6 +1566,11 @@ namespace Unity.Cloud.Gltfast
         {
             cancellationToken.ThrowIfCancellationRequestedWithTracking();
 
+            if (m_Disposed)
+            {
+                return false;
+            }
+
             if (length < 0)
             {
                 length = json.Length - offset;
@@ -1538,33 +1580,48 @@ namespace Unity.Cloud.Gltfast
                 "Invalid offset and length parameters for JSON parsing."
                 );
 
+            // System.Text.Json does not accept a byte order mark.
+            if (StartsWithUtf8Bom(json, offset, length))
+            {
+                offset += 3;
+                length -= 3;
+            }
+
             var predictedTime = length / (float)k_JsonParseSpeed;
             List<UriValue> pending = null;
-#if GLTFAST_THREADS && !MEASURE_TIMINGS
-            if (DeferAgent.ShouldDefer(predictedTime))
+            try
             {
-                // JSON is larger than threshold
-                // => parse in a thread
-                try
+#if !MEASURE_TIMINGS
+                if (PlatformCapabilities.ThreadsSupported && Deferrer.ShouldDefer(predictedTime))
                 {
-                    (Root, pending) = await Task.Run(
-                        () => ParseJson(json.AsReadOnlySpan().Slice(offset, length)),
-                        cancellationToken
-                        );
+                    // JSON is larger than threshold
+                    // => parse in a thread
+                    try
+                    {
+                        (Root, pending) = await Task.Run(
+                            () => ParseJson(json.AsReadOnlySpan().Slice(offset, length)),
+                            cancellationToken
+                            );
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancellationToken.ThrowIfCancellationRequestedWithTracking();
+                    }
                 }
-                catch (OperationCanceledException)
+                else
+#endif
                 {
-                    cancellationToken.ThrowIfCancellationRequestedWithTracking();
+                    // Parse immediately on main thread
+                    (Root, pending) = ParseJson(json.AsReadOnlySpan().Slice(offset, length));
+
+                    // Loading subsequent buffers and images has to start asap.
+                    // That's why parsing JSON right away is *very* important.
                 }
             }
-            else
-#endif
+            catch (Exception exception) when (exception is JsonException or InvalidDataException)
             {
-                // Parse immediately on main thread
-                (Root, pending) = ParseJson(json.AsReadOnlySpan().Slice(offset, length));
-
-                // Loading subsequent buffers and images has to start asap.
-                // That's why parsing JSON right away is *very* important.
+                Logger?.Error(LogCode.JsonParsingFailed, exception.Message);
+                return false;
             }
 
             if (pending != null && pending.Count > 0)
@@ -1582,16 +1639,25 @@ namespace Unity.Cloud.Gltfast
                 }
             }
 
+            if (m_Disposed)
+            {
+                return false;
+            }
+
             if (Root == null)
             {
-                Debug.LogError("JsonParsingFailed");
-                Logger?.Error(LogCode.JsonParsingFailed);
+                Logger?.Error(LogCode.JsonParsingFailed, "root value is null");
                 return false;
             }
 
             if (m_Addons?
                     .Any<IPostJsonDeserialization>(addon => !addon.PostJsonDeserialization())
                 ?? false)
+            {
+                return false;
+            }
+
+            if (m_Disposed)
             {
                 return false;
             }
@@ -1605,6 +1671,14 @@ namespace Unity.Cloud.Gltfast
             m_BufferStore.StartBufferLoads(cancellationToken);
 
             return true;
+        }
+
+        bool StopLoadOnDisposedImport()
+        {
+            Logger?.Info(LogCode.DisposedDuringLoad);
+            LoadingError = true;
+            LoadingDone = true;
+            return false;
         }
 
         void TrackVolatileDisposable(IDisposable disposable)
@@ -1735,17 +1809,18 @@ namespace Unity.Cloud.Gltfast
 
         async Task<bool> LoadGltf(NativeArray<byte>.ReadOnly json, CancellationToken cancellationToken)
         {
-            // System.Text.Json does not accept a byte order mark.
-            var offset = StartsWithUtf8Bom(json) ? 3 : 0;
-            var success = await ParseJsonAndLoadBuffers(json, cancellationToken, offset);
+            var success = await ParseJsonAndLoadBuffers(json, cancellationToken);
             if (success)
                 LoadImages(cancellationToken);
             return success;
         }
 
-        static bool StartsWithUtf8Bom(NativeArray<byte>.ReadOnly json)
+        static bool StartsWithUtf8Bom(NativeArray<byte>.ReadOnly json, int offset, int length)
         {
-            return json.Length >= 3 && json[0] == 0xEF && json[1] == 0xBB && json[2] == 0xBF;
+            return length >= 3
+                && json[offset] == 0xEF
+                && json[offset + 1] == 0xBB
+                && json[offset + 2] == 0xBF;
         }
 
         void LoadImages(CancellationToken cancellationToken)
@@ -1820,7 +1895,7 @@ namespace Unity.Cloud.Gltfast
                     cancellationToken.ThrowIfCancellationRequestedWithTracking();
                     Profiler.BeginSample("LoadImages.Prepare");
 
-                    var defaultKey = new SamplerKey(new Sampler());
+                    var defaultKey = new SamplerKey(Sampler.Default, m_Settings.DefaultMinFilterMode, m_Settings.DefaultMagFilterMode);
                     var imageVariants = new Dictionary<SamplerKey, int>[Root.Images.Count];
                     for (var textureIndex = 0; textureIndex < Root.Textures.Count; textureIndex++)
                     {
@@ -1829,7 +1904,7 @@ namespace Unity.Cloud.Gltfast
                         // Determine which images need to be readable, because they
                         // are applied using different samplers.
                         var key = GltfIndex.TryGetElement(Root.Samplers, txt.Sampler, out var sampler)
-                            ? new SamplerKey(sampler)
+                            ? new SamplerKey(sampler, m_Settings.DefaultMinFilterMode, m_Settings.DefaultMagFilterMode)
                             : defaultKey;
 
                         if (GltfIndex.TryGetIndex(GetImageIndexFromTexture(txt, textureIndex), Root.Images.Count, out var imageIndex))
@@ -1880,6 +1955,9 @@ namespace Unity.Cloud.Gltfast
 
                 }
 
+                var textureChannels = TextureChannelUsage.GetTextureChannels(Root);
+                UniteSharedTextureChannels(textureChannels);
+
                 for (var textureIndex = 0; textureIndex < Root.Textures.Count; textureIndex++)
                 {
                     var texture = Root.Textures[textureIndex];
@@ -1898,6 +1976,12 @@ namespace Unity.Cloud.Gltfast
                     var readable = m_Settings.TexturesReadable
                         || (readableTextureIndices != null && readableTextureIndices.Contains(textureIndex));
 #endif
+                    var loadSettings = new ImageLoadSettings(
+                        forceSampleLinear,
+                        readable,
+                        m_Settings.GenerateMipMaps,
+                        textureChannels[textureIndex]
+                        );
 
                     var imageIndexNullable = GetImageIndexFromTexture(texture, textureIndex);
                     if (!imageIndexNullable.HasValue || imageIndexNullable.Value >= Root.Images.Count)
@@ -1910,13 +1994,11 @@ namespace Unity.Cloud.Gltfast
                     if (textureImageLoaderMap != null && textureImageLoaderMap.TryGetValue(textureIndex, out var loader))
                     {
                         m_TextureLoadTasks[textureIndex] = ImageImport.LoadImageAsync(
+                                m_Context,
                                 GetImageDataAsync(img, cancellationToken),
-                                forceSampleLinear,
-                                readable,
-                                m_Settings.GenerateMipMaps,
+                                loadSettings,
                                 cancellationToken,
-                                loader,
-                                DeferAgent
+                                loader
                             );
                         continue;
                     }
@@ -1938,13 +2020,11 @@ namespace Unity.Cloud.Gltfast
                                     if (defaultLoader.IsAbleToLoad(format))
                                     {
                                         task = ImageImport.LoadImageAsync(
+                                            m_Context,
                                             GetImageDataAsync(img, cancellationToken),
-                                            forceSampleLinear,
-                                            readable,
-                                            m_Settings.GenerateMipMaps,
+                                            loadSettings,
                                             cancellationToken,
-                                            defaultLoader,
-                                            DeferAgent
+                                            defaultLoader
                                             );
                                         return true;
                                     }
@@ -1998,15 +2078,40 @@ namespace Unity.Cloud.Gltfast
                         m_Context,
                         m_Settings,
                         imageIndex,
-                        forceSampleLinear,
-                        readable,
-                        m_Settings.GenerateMipMaps,
+                        loadSettings,
                         GetImageDataAsync(img, cancellationToken),
                         m_Addons,
                         cancellationToken
                     );
                 }
             }
+        }
+
+        void UniteSharedTextureChannels(TextureChannels[] textureChannels)
+        {
+            for (var textureIndex = 0; textureIndex < textureChannels.Length; textureIndex++)
+            {
+                var loadingTextureIndex = GetLoadingTextureIndex(textureIndex);
+                if (loadingTextureIndex != textureIndex)
+                {
+                    textureChannels[loadingTextureIndex] |= textureChannels[textureIndex];
+                }
+            }
+        }
+
+        int GetLoadingTextureIndex(int textureIndex)
+        {
+            if (m_TextureReuseMap != null && m_TextureReuseMap.TryGetValue(textureIndex, out var reusedIndex))
+            {
+                textureIndex = reusedIndex;
+            }
+
+            if (m_TextureResampleMap != null && m_TextureResampleMap.TryGetValue(textureIndex, out var resampledIndex))
+            {
+                textureIndex = resampledIndex;
+            }
+
+            return textureIndex;
         }
 
         async Task<bool> LoadGltfBinaryBuffer(
@@ -2070,7 +2175,11 @@ namespace Unity.Cloud.Gltfast
                 }
                 else if (chType == (uint)ChunkFormat.Json)
                 {
-                    Assert.IsNull(Root);
+                    if (Root != null)
+                    {
+                        Logger?.Error(LogCode.ChunkJsonInvalid);
+                        return false;
+                    }
 
                     var success = await ParseJsonAndLoadBuffers(
                         bytes,
@@ -2109,68 +2218,81 @@ namespace Unity.Cloud.Gltfast
             m_Resources = new List<UnityEngine.Object>();
 
 #if MESHOPT_IS_ENABLED
-            if (!await m_BufferStore.WaitForMeshoptDecode()) return false;
+            if (!await m_BufferStore.WaitForMeshoptDecode() || m_Disposed) return false;
 #endif
 
             var success = await InvokeBufferDataConsumers(cancellationToken);
             if (!success) return false;
 
-            if (Root.Accessors != null)
+            // The mesh orders exist from LoadAccessorData until the mesh assignments consume them.
+            try
             {
-                success = await LoadAccessorData(cancellationToken);
-                await DeferAgent.BreakPointAsync();
-
-                while (!m_AccessorJobsHandle.IsCompleted)
+                if (Root.Accessors != null)
                 {
-                    await Task.Yield();
+                    success = await LoadAccessorData(cancellationToken);
+                    await Deferrer.YieldAsync(cancellationToken);
+
+                    await Deferrer.WaitAsync(m_AccessorJobsHandle);
                 }
-                m_AccessorJobsHandle.Complete();
-            }
-            if (!success) return success;
+                if (!success || m_Disposed) return false;
 
-            if (m_TextureLoadTasks != null)
-            {
-                m_Textures = new Texture2D[Root.Textures.Count];
-                foreach (var textureLoadTask in m_TextureLoadTasks)
+                if (m_TextureLoadTasks != null)
                 {
-                    var result = await textureLoadTask.Value;
-                    if (result.Texture is not null)
+                    m_Textures = new Texture2D[Root.Textures.Count];
+                    foreach (var textureLoadTask in m_TextureLoadTasks)
                     {
-                        if (!result.IsYFlipped)
+                        var result = await textureLoadTask.Value;
+                        if (m_Disposed) return false;
+                        if (result.Texture is not null)
                         {
-                            m_NonFlippedYTextureIndices ??= new HashSet<int>(m_TextureLoadTasks.Count);
-                            m_NonFlippedYTextureIndices.Add(textureLoadTask.Key);
-                        }
+                            if (!result.IsYFlipped)
+                            {
+                                m_NonFlippedYTextureIndices ??= new HashSet<int>(m_TextureLoadTasks.Count);
+                                m_NonFlippedYTextureIndices.Add(textureLoadTask.Key);
+                            }
 
-                        var textureIndex = textureLoadTask.Key;
-                        result.Texture.name = GetTextureName(textureIndex);
-                        result.Texture.anisoLevel = m_Settings.AnisotropicFilterLevel;
-                        m_Textures[textureIndex] = result.Texture;
-                        m_Resources.Add(result.Texture);
+                            var textureIndex = textureLoadTask.Key;
+                            result.Texture.name = GetTextureName(textureIndex);
+                            result.Texture.anisoLevel = m_Settings.AnisotropicFilterLevel;
+                            if (!GltfIndex.TryGetElement(Root.Samplers, Root.Textures[textureIndex].Sampler, out var sampler))
+                            {
+                                sampler = Sampler.Default;
+                            }
+                            sampler.Apply(result.Texture, m_Settings.DefaultMinFilterMode, m_Settings.DefaultMagFilterMode);
+                            m_Textures[textureIndex] = result.Texture;
+                            m_Resources.Add(result.Texture);
+                        }
                     }
                 }
-            }
 
-            if (Root.Textures != null)
+                if (Root.Textures != null)
+                {
+                    PopulateTextureVariants(cancellationToken);
+                }
+
+                if (Root.Materials != null)
+                {
+                    await GenerateMaterials(cancellationToken);
+                }
+                await Deferrer.YieldAsync(cancellationToken);
+
+                if (m_MeshOrders != null)
+                {
+                    await WaitForAllMeshGenerators(cancellationToken);
+                    await Deferrer.YieldAsync(cancellationToken);
+
+                    await AssignAllAccessorData(cancellationToken);
+                    if (m_Disposed) return false;
+
+                    success = await CreateAllMeshAssignments(cancellationToken);
+                }
+            }
+            finally
             {
-                PopulateTextureVariants(cancellationToken);
+                await DisposeMeshOrders();
             }
 
-            if (Root.Materials != null)
-            {
-                await GenerateMaterials(cancellationToken);
-            }
-            await DeferAgent.BreakPointAsync();
-
-            if (m_MeshOrders != null)
-            {
-                await WaitForAllMeshGenerators(cancellationToken);
-                await DeferAgent.BreakPointAsync();
-
-                await AssignAllAccessorData(cancellationToken);
-
-                success = await CreateAllMeshAssignments(cancellationToken);
-            }
+            if (m_Disposed) return false;
 
 #if UNITY_ANIMATION || GLTFAST_ANIMATION
             if (Root.HasAnimation)
@@ -2214,6 +2336,12 @@ namespace Unity.Cloud.Gltfast
             return success;
         }
 
+        internal static string GetMeshResultName(UnityEngine.Mesh mesh, int meshNumeration)
+        {
+            var meshName = string.IsNullOrEmpty(mesh.name) ? k_PrimitiveName : mesh.name;
+            return meshNumeration > 0 ? $"{meshName}_{meshNumeration}" : meshName;
+        }
+
 #if UNITY_ANIMATION || GLTFAST_ANIMATION
         void CreateAnimationClips(int[] parentIndex)
         {
@@ -2230,6 +2358,15 @@ namespace Unity.Cloud.Gltfast
             }
 
             using var animationAddons = processorFactory.CreateAnimationProcessor(Root.Animations.Count);
+#if UNITY_ANIMATION
+            var pointerResolver = animationAddons is AnimationModuleProcessor
+                ? new AnimationPointerResolver(
+                    Root,
+                    new NodeHierarchyInfo(m_NodeNames, parentIndex),
+                    m_MeshAssignments
+                    )
+                : null;
+#endif
             for (var i = 0; i < Root.Animations.Count; i++)
             {
                 var animation = Root.Animations[i];
@@ -2248,12 +2385,24 @@ namespace Unity.Cloud.Gltfast
                         Logger?.Error(LogCode.AnimationChannelSamplerInvalid, j.ToString());
                         continue;
                     }
-                    if (!GltfIndex.TryGetIndex(channel.Target?.Node, Root.Nodes?.Count ?? 0, out var targetNode))
+                    var path = GetAnimationPath(channel.Target, out var pointer);
+                    var targetNode = -1;
+                    if (IsSupported(pointer.Template))
+                    {
+                        if (!IsInRange(pointer))
+                        {
+                            Logger?.Warning(LogCode.AnimationTargetPathUnsupported, pointer.ToString());
+                            continue;
+                        }
+
+                        targetNode = pointer.Index;
+                    }
+                    else if (path != AnimationPath.Pointer
+                        && !GltfIndex.TryGetIndex(channel.Target?.Node, Root.Nodes?.Count ?? 0, out targetNode))
                     {
                         Logger?.Error(LogCode.AnimationChannelNodeInvalid, j.ToString());
                         continue;
                     }
-
 
                     var nodeHierarchyInfo = new NodeHierarchyInfo(m_NodeNames, parentIndex);
                     var times = GetAccessorData<float>(inputIndex);
@@ -2264,7 +2413,7 @@ namespace Unity.Cloud.Gltfast
                     }
                     var interpolation = sampler.Interpolation.Value;
 
-                    switch (channel.Target.Path.Value)
+                    switch (path)
                     {
                         case AnimationPath.Translation:
                         {
@@ -2327,12 +2476,34 @@ namespace Unity.Cloud.Gltfast
                             {
                                 break;
                             }
+                            IReadOnlyList<int> morphTargetIndices = null;
+                            var morphTargetCount = mesh.Primitives is { Count: > 0 }
+                                ? mesh.Primitives[0].Targets?.Count ?? 0
+                                : 0;
+                            if (pointer.Template == ObjectModelPointerTemplate.NodeWeightsElement)
+                            {
+                                if (pointer.ElementIndex >= morphTargetCount)
+                                {
+                                    Logger?.Warning(LogCode.AnimationTargetPathUnsupported, pointer.ToString());
+                                    break;
+                                }
+
+                                morphTargetIndices = new[] { pointer.ElementIndex };
+                            }
                             var values = GetAccessorData<float>(outputIndex);
                             if (!values.IsCreated)
                             {
                                 Logger?.Error(LogCode.AccessorAccessFailed, outputIndex.ToString());
                                 continue;
                             }
+                            var valuesPerKey = (morphTargetIndices?.Count ?? morphTargetCount)
+                                * (interpolation == Interpolation.CubicSpline ? 3 : 1);
+                            if (values.Length != times.Length * valuesPerKey)
+                            {
+                                Logger?.Error(LogCode.AnimationChannelSamplerInvalid, j.ToString());
+                                continue;
+                            }
+                            var blendShapeNames = new MorphTargetNames(mesh.Extras?.TargetNames);
                             animationAddons.AddMorphTargetWeightCurves(
                                 i,
                                 targetNode,
@@ -2342,7 +2513,8 @@ namespace Unity.Cloud.Gltfast
                                 times,
                                 values,
                                 interpolation,
-                                mesh.Extras?.TargetNames
+                                morphTargetIndices,
+                                blendShapeNames
                             );
 
                             // HACK BEGIN:
@@ -2365,14 +2537,26 @@ namespace Unity.Cloud.Gltfast
                                     times,
                                     values,
                                     interpolation,
-                                    mesh.Extras?.TargetNames
+                                    morphTargetIndices,
+                                    blendShapeNames
                                 );
                             }
                             // HACK END
                             break;
                         }
                         case AnimationPath.Pointer:
-                            Logger?.Warning(LogCode.AnimationTargetPathUnsupported, channel.Target.Path.ToString());
+#if UNITY_ANIMATION
+                            if (pointerResolver != null && IsSupported(pointer.Template))
+                            {
+                                AddPointerCurves(pointerResolver, i, pointer, times, outputIndex, interpolation);
+                                break;
+                            }
+#endif
+                            var target = channel.Target.Extensions?.AnimationPointer?.Pointer;
+                            Logger?.Warning(
+                                LogCode.AnimationTargetPathUnsupported,
+                                string.IsNullOrEmpty(target) ? channel.Target.Path.ToString() : target
+                            );
                             break;
                         case AnimationPath.Undefined:
                         default:
@@ -2384,6 +2568,93 @@ namespace Unity.Cloud.Gltfast
             var instantiationFactory = animationAddons.Complete();
             AddDataInstanceApplierFactory(instantiationFactory);
         }
+
+        static AnimationPath GetAnimationPath(AnimationChannelTarget target, out ObjectModelPointer pointer)
+        {
+            pointer = default;
+            var path = target?.Path.Value ?? AnimationPath.Undefined;
+            if (path != AnimationPath.Pointer)
+            {
+                return path;
+            }
+
+            pointer = ObjectModelPointer.Parse(target.Extensions?.AnimationPointer?.Pointer);
+            return pointer.Template switch
+            {
+                ObjectModelPointerTemplate.NodeTranslation => AnimationPath.Translation,
+                ObjectModelPointerTemplate.NodeRotation => AnimationPath.Rotation,
+                ObjectModelPointerTemplate.NodeScale => AnimationPath.Scale,
+                ObjectModelPointerTemplate.NodeWeights => AnimationPath.Weights,
+                ObjectModelPointerTemplate.NodeWeightsElement => AnimationPath.Weights,
+                _ => AnimationPath.Pointer
+            };
+        }
+
+        static bool IsSupported(ObjectModelPointerTemplate template)
+        {
+            return template is ObjectModelPointerTemplate.NodeTranslation
+                or ObjectModelPointerTemplate.NodeRotation
+                or ObjectModelPointerTemplate.NodeScale
+                or ObjectModelPointerTemplate.NodeWeights
+                or ObjectModelPointerTemplate.NodeWeightsElement;
+        }
+
+        bool IsInRange(ObjectModelPointer pointer)
+        {
+            var count = ObjectModelPointerTemplates.GetCollection(pointer.Template) switch
+            {
+                ObjectModelCollection.Nodes => Root.Nodes?.Count,
+                _ => null
+            };
+            return pointer.Index < (count ?? 0);
+        }
+
+#if UNITY_ANIMATION
+        void AddPointerCurves(
+            AnimationPointerResolver resolver,
+            int clipIndex,
+            ObjectModelPointer pointer,
+            NativeArray<float>.ReadOnly times,
+            int outputIndex,
+            Interpolation interpolation
+            )
+        {
+            var elementsPerKey = interpolation == Interpolation.CubicSpline ? 3 : 1;
+            var count = times.Length * elementsPerKey;
+            if (!TryGetPointerOutput<float>(
+                    outputIndex, count, AccessorDataType.Float, AccessorType.Scalar, out var values))
+            {
+                Logger?.Error(LogCode.AccessorAccessFailed, outputIndex.ToString());
+                return;
+            }
+
+            switch (ObjectModelPointerTemplates.GetCollection(pointer.Template))
+            {
+                default:
+                    break;
+            }
+        }
+
+        bool TryGetPointerOutput<T>(
+            int outputIndex,
+            int count,
+            AccessorDataType componentType,
+            AccessorType type,
+            out ReadOnlyNativeArray<T> data
+            ) where T : unmanaged
+        {
+            data = default;
+            var accessor = Root.Accessors[outputIndex];
+            return accessor.ComponentType == componentType
+                && !accessor.Normalized
+                && !accessor.IsSparse
+                && accessor.Type.Value == type
+                && accessor.Count >= count
+                && GltfIndex.TryGetIndex(accessor.BufferView, Root.BufferViews?.Count ?? 0, out var bufferViewIndex)
+                && m_BufferStore.TryGetAccessorData(bufferViewIndex, count, out data, accessor.ByteOffset)
+                == BufferAccessStatus.Success;
+        }
+#endif
 
 #endif // UNITY_ANIMATION
 
@@ -2416,48 +2687,106 @@ namespace Unity.Cloud.Gltfast
 
         async Task<bool> CreateAllMeshAssignments(CancellationToken cancellationToken)
         {
-            foreach (var meshOrder in m_MeshOrders)
+            // Releasing the CPU copy would leave a serialized mesh without its vertex data.
+            var meshDataHandling = DesignTimeImport.Active
+                ? MeshDataHandling.UploadOnFirstUse
+                : m_Settings.MeshDataHandling;
+
+            for (var i = 0; i < m_MeshOrders.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequestedWithTracking();
 
-                var mesh = await meshOrder.generator.CreateMeshResultAsync(cancellationToken);
-                if (!ReferenceEquals(mesh, null))
+                var meshOrder = m_MeshOrders[i];
+                var mesh = await meshOrder.CreateMeshAsync(cancellationToken);
+                if (ReferenceEquals(mesh, null) || m_Disposed)
                 {
-                    foreach (var meshSubset in meshOrder.Recipients)
+                    if (mesh != null)
                     {
-                        var uMesh = new MeshAssignment(mesh, meshSubset.primitives);
-                        m_MeshAssignments.SetValue(
-                            meshSubset.meshIndex,
-                            meshSubset.meshNumeration,
-                            uMesh
-                        );
+                        DestroyUtils.SafeDestroy(mesh);
                     }
-                    m_Meshes.Add(mesh);
-                }
-                else
-                {
+                    meshOrder.Dispose();
+                    m_MeshOrders[i] = default;
                     return false;
                 }
 
+                ApplyMeshDataHandling(mesh, meshDataHandling);
+
+                foreach (var meshSubset in meshOrder.Recipients)
+                {
+                    var uMesh = new MeshAssignment(mesh, meshSubset.primitives);
+                    m_MeshAssignments.SetValue(
+                        meshSubset.meshIndex,
+                        meshSubset.meshNumeration,
+                        uMesh
+                    );
+                }
+                m_Meshes.Add(mesh);
+
                 meshOrder.Dispose();
-                await DeferAgent.BreakPointAsync();
+                m_MeshOrders[i] = default;
+                await Deferrer.YieldAsync(cancellationToken);
+            }
+
+            return true;
+        }
+
+        async Task DisposeMeshOrders()
+        {
+            if (m_MeshOrders == null)
+            {
+                return;
+            }
+
+            // Disposing a generator whose jobs are still in flight is not safe, so an import that
+            // was cancelled still waits for them.
+            await WaitForAllMeshGenerators(CancellationToken.None);
+
+            foreach (var meshOrder in m_MeshOrders)
+            {
+                if (meshOrder.addonMeshTask != null)
+                {
+                    var mesh = await GetMeshOrDefaultAsync(meshOrder.addonMeshTask);
+                    if (mesh != null)
+                    {
+                        DestroyUtils.SafeDestroy(mesh);
+                    }
+                }
+                meshOrder.Dispose();
             }
 
             m_MeshOrders = null;
-            return true;
+        }
+
+        static async Task<UnityEngine.Mesh> GetMeshOrDefaultAsync(Task<GeneratedMesh> task)
+        {
+            try
+            {
+                return (await task).Mesh;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        static void ApplyMeshDataHandling(UnityEngine.Mesh mesh, MeshDataHandling handling)
+        {
+            if (handling == MeshDataHandling.UploadOnFirstUse)
+                return;
+
+            Profiler.BeginSample("UploadMeshData");
+            mesh.UploadMeshData(handling == MeshDataHandling.UploadImmediatelyAndRelease);
+            Profiler.EndSample();
         }
 
         async Task WaitForAllMeshGenerators(CancellationToken cancellationToken)
         {
             foreach (var meshOrder in m_MeshOrders)
             {
-                if (meshOrder.generator == null) continue;
-                while (!meshOrder.generator.IsCompleted)
-                {
-                    // TODO fix resource disposal when calling DisposeVolatileData() while jobs are queued/running
-                    // cancellationToken.ThrowIfCancellationRequestedWithTracking();
-                    await Task.Yield();
-                }
+                if (meshOrder.generator == null || meshOrder.generator.IsCompleted) continue;
+                // TODO fix resource disposal when calling DisposeVolatileData() while jobs are queued/running
+                // cancellationToken.ThrowIfCancellationRequestedWithTracking();
+                await meshOrder.generator.WhenCompletedAsync();
             }
         }
 
@@ -2469,7 +2798,7 @@ namespace Unity.Cloud.Gltfast
                 // TODO fix resource disposal when calling DisposeVolatileData() while jobs are queued/running
                 // cancellationToken.ThrowIfCancellationRequestedWithTracking();
 
-                await DeferAgent.BreakPointAsync(.0001f);
+                await Deferrer.YieldAsync(.0001f, cancellationToken);
                 Profiler.BeginSample("GenerateMaterial");
                 m_MaterialGenerator.SetLogger(m_Context.Logger);
                 var pointsSupport = GetMaterialPointsSupport(i);
@@ -2478,9 +2807,14 @@ namespace Unity.Cloud.Gltfast
                     this,
                     pointsSupport
                 );
-                m_Materials[i] = material;
                 m_MaterialGenerator.SetLogger(null);
                 Profiler.EndSample();
+                if (m_Disposed)
+                {
+                    DestroyUtils.SafeDestroy(material);
+                    return;
+                }
+                m_Materials[i] = material;
             }
         }
 
@@ -2503,7 +2837,7 @@ namespace Unity.Cloud.Gltfast
                     {
                         if (!GltfIndex.TryGetElement(Root.Samplers, txt.Sampler, out var sampler))
                         {
-                            sampler = new Sampler();
+                            sampler = Sampler.Default;
                         }
 
                         var texture = UnityEngine.Object.Instantiate(originalTexture);
@@ -2614,7 +2948,7 @@ namespace Unity.Cloud.Gltfast
                 }
             }
 
-            for (int sceneId = 0; sceneId < Root.Scenes.Count; sceneId++)
+            for (int sceneId = 0; sceneId < SceneCount; sceneId++)
             {
                 childNames.Clear();
                 var scene = Root.Scenes[sceneId];
@@ -2687,7 +3021,18 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         void DisposeVolatileData()
         {
-            m_BufferStore?.RequestDispose();
+            m_Loading = false;
+            if (m_Disposed)
+            {
+                // Add-ons go first, so ForceDispose doesn't count a lease an add-on still holds.
+                m_Addons?.Dispose();
+                DisposeRequiredForInstantiationData();
+                m_BufferStore?.ForceDispose();
+            }
+            else
+            {
+                m_BufferStore?.RequestDispose();
+            }
 
             if (m_VolatileDisposables != null)
             {
@@ -2726,7 +3071,12 @@ namespace Unity.Cloud.Gltfast
             (m_DataInstanceApplierFactories ??= new List<IDataInstanceApplierFactory>()).Add(factory);
         }
 
-        async Task InstantiateSceneInternal(IInstantiator instantiator, int sceneId, CancellationToken cancellationToken)
+        async Task<TScene> InstantiateSceneInternal<TScene>(
+            IInstantiator<TScene> instantiator,
+            int sceneId,
+            CancellationToken cancellationToken
+            )
+            where TScene : class, ISceneInstance
         {
             m_Addons?.ForEach(addon => addon.Inject(instantiator));
 
@@ -2751,7 +3101,7 @@ namespace Unity.Cloud.Gltfast
             {
                 var node = this.Root.Nodes[(int)nodeIndex];
                 callback(nodeIndex, parentIndex);
-                await DeferAgent.BreakPointAsync();
+                await Deferrer.YieldAsync(cancellationToken);
                 if (node.Children != null)
                 {
                     foreach (var child in node.Children)
@@ -2788,7 +3138,6 @@ namespace Unity.Cloud.Gltfast
                         cancellationToken.ThrowIfCancellationRequestedWithTracking();
 
                         var mesh = meshAssignment.mesh;
-                        var meshName = string.IsNullOrEmpty(mesh.name) ? null : mesh.name;
                         IReadOnlyList<uint> joints = null;
                         uint? rootJoint = null;
 
@@ -2813,15 +3162,11 @@ namespace Unity.Cloud.Gltfast
 
                         var meshInstancing = node.Extensions?.MeshGpuInstancing;
 
-                        var meshResultName =
-                            meshNumeration > 0
-                                ? $"{meshName ?? k_PrimitiveName}_{meshNumeration}"
-                                : meshName ?? k_PrimitiveName;
+                        var meshResultName = GetMeshResultName(mesh, meshNumeration);
 
                         var meshResult = new MeshResult(
                             node.Mesh.Value,
                             meshAssignment.primitives,
-                            GetMaterialIndices(node.Mesh.Value, meshAssignment.primitives),
                             meshAssignment.mesh
                         );
 
@@ -2923,7 +3268,7 @@ namespace Unity.Cloud.Gltfast
                 }
             }
 
-            instantiator.EndScene(scene.Nodes);
+            return instantiator.EndScene(scene.Nodes);
         }
 
         /// <summary>
@@ -3021,25 +3366,11 @@ namespace Unity.Cloud.Gltfast
             return parentIndex;
         }
 
-        int?[] GetMaterialIndices(int meshIndex, IReadOnlyList<int> primitiveIndices)
-        {
-            var result = new int?[primitiveIndices.Count];
-            for (var subMesh = 0; subMesh < primitiveIndices.Count; subMesh++)
-            {
-                var primitiveIndex = primitiveIndices[subMesh];
-                var primitive = GetSourceMeshPrimitive(meshIndex, primitiveIndex);
-                result[subMesh] = primitive.Material;
-            }
-
-            return result;
-        }
-
         string GetTextureName(int textureIndex)
         {
             var texture = Root.Textures[textureIndex];
 
             // For compatibility reasons textures are named after their glTF image.
-            // TODO: Change name to glTF texture name in the next major release.
             if (GetImageIndexFromTexture(texture, textureIndex) is { } imageIndex)
             {
                 var image = GetSourceImage(imageIndex);
@@ -3086,40 +3417,41 @@ namespace Unity.Cloud.Gltfast
                 meshAssignmentIndices[0] = 0;
             }
             var meshAssignmentCounter = 0;
-            var primitiveSets = new Dictionary<IReadOnlyList<MeshPrimitive>, MeshOrder>(s_MeshComparer);
+            var handlings = GetMeshPrimitiveHandlings(m_Addons?.SubCollection<IMeshGenerator>(), meshCount);
+            var defaultSets = new Dictionary<IReadOnlyList<MeshPrimitive>, MeshOrder>(s_MeshComparer);
+            var generatedSets = new Dictionary<Task<GeneratedMesh>, MeshOrder>();
+            var success = true;
             for (var meshIndex = 0; meshIndex < meshCount; meshIndex++)
             {
                 var mesh = Root.Meshes[meshIndex];
                 // TODO: Optimized path for single primitive meshes!
-                var clusteredPrimitives = new Dictionary<VertexBufferDescriptor, PrimitiveSet>();
+                var clusteredPrimitives = new Dictionary<
+                    (IMeshGenerator addon, VertexBufferDescriptor vertexBuffer),
+                    PrimitiveSet
+                    >();
 
                 for (var primIndex = 0; primIndex < mesh.Primitives.Count; primIndex++)
                 {
                     var primitive = mesh.Primitives[primIndex];
+                    var (addon, handling) = handlings?[meshIndex][primIndex] ?? default;
+                    if (handling == MeshPrimitiveHandling.Omit)
                     {
-                        var vertexBufferDesc = VertexBufferDescriptor.FromPrimitive(primitive);
-                        if (!clusteredPrimitives.ContainsKey(vertexBufferDesc))
-                        {
-                            clusteredPrimitives[vertexBufferDesc] = new PrimitiveSet();
-                        }
-                        clusteredPrimitives[vertexBufferDesc].Add(primIndex, primitive);
+                        continue;
                     }
 
-                    if (primitive.Indices >= 0)
+                    var clusterKey = (addon, VertexBufferDescriptor.FromPrimitive(primitive));
+                    if (!clusteredPrimitives.TryGetValue(clusterKey, out var cluster))
                     {
-                        AccessorUsage usage;
-#if DRACO_IS_ENABLED
-                        if (primitive.IsDracoCompressed)
-                        {
-                            usage = AccessorUsage.Ignore;
-                        }
-                        else
-#endif
-                        {
-                            usage = primitive.Mode == PrimitiveMode.Triangles
-                                ? AccessorUsage.IndexFlipped
-                                : AccessorUsage.Index;
-                        }
+                        cluster = new PrimitiveSet();
+                        clusteredPrimitives[clusterKey] = cluster;
+                    }
+                    cluster.Add(primIndex, primitive);
+
+                    if (primitive.Indices >= 0 && addon == null)
+                    {
+                        var usage = primitive.Mode == PrimitiveMode.Triangles
+                            ? AccessorUsage.IndexFlipped
+                            : AccessorUsage.Index;
                         SetAccessorUsage(primitive.Indices.Value, usage);
                     }
 
@@ -3139,9 +3471,12 @@ namespace Unity.Cloud.Gltfast
                 var meshNumeration = 0;
                 foreach (var primitiveCluster in clusteredPrimitives)
                 {
+                    var (addon, _) = primitiveCluster.Key;
                     var primitiveSet = primitiveCluster.Value;
 #if DEBUG
-                    if (perPrimitiveSetIndices != null && CheckVertexBufferUsage(perPrimitiveSetIndices, primitiveSet))
+                    if (addon == null
+                        && perPrimitiveSetIndices != null
+                        && CheckVertexBufferUsage(perPrimitiveSetIndices, primitiveSet))
                     {
                         // Poor accessor sharing has been detected and logged.
                         // Unset perPrimitiveSetIndices to prevent redundant logging.
@@ -3149,7 +3484,29 @@ namespace Unity.Cloud.Gltfast
                     }
 #endif
                     int[] primIndexArray;
-                    if (primitiveSets.TryGetValue(primitiveSet.Primitives, out var meshOrder))
+                    if (addon != null)
+                    {
+                        success &= OrderGeneratedMesh(
+                            primitiveSet,
+                            mesh,
+                            meshIndex,
+                            meshNumeration,
+                            addon,
+                            generatedSets,
+                            cancellationToken,
+                            out primIndexArray
+                            );
+
+                        Profiler.EndSample();
+                        await Deferrer.YieldAsync();
+                        if (m_Disposed)
+                        {
+                            return false;
+                        }
+                        cancellationToken.ThrowIfCancellationRequestedWithTracking();
+                        Profiler.BeginSample("LoadAccessorData.Init");
+                    }
+                    else if (defaultSets.TryGetValue(primitiveSet.Primitives, out var meshOrder))
                     {
                         primitiveSet.BuildAndDispose(out primIndexArray, out _);
                         meshOrder.AddRecipient(new MeshSubset(meshIndex, meshNumeration, primIndexArray));
@@ -3164,7 +3521,7 @@ namespace Unity.Cloud.Gltfast
                             out primIndexArray,
                             out var primitives
                             );
-                        primitiveSets[primitives] = meshOrder;
+                        defaultSets[primitives] = meshOrder;
                         m_MeshOrders.Add(meshOrder);
                     }
 
@@ -3224,8 +3581,6 @@ namespace Unity.Cloud.Gltfast
             var tmpList = new List<JobHandle>();
             Profiler.EndSample();
 
-            var success = true;
-
 #if UNITY_ANIMATION
             if (Root.HasAnimation)
             {
@@ -3246,7 +3601,7 @@ namespace Unity.Cloud.Gltfast
                         {
                             continue;
                         }
-                        switch (channel.Target.Path.Value)
+                        switch (GetAnimationPath(channel.Target, out _))
                         {
                             case AnimationPath.Translation:
                                 SetAccessorUsage(accessorIndex, AccessorUsage.Translation);
@@ -3324,7 +3679,7 @@ namespace Unity.Cloud.Gltfast
 #endif
                 }
                 Profiler.EndSample();
-                await DeferAgent.BreakPointAsync();
+                await Deferrer.YieldAsync(cancellationToken);
             }
 
             Profiler.BeginSample("LoadAccessorData.Schedule");
@@ -3408,26 +3763,208 @@ namespace Unity.Cloud.Gltfast
                 ? mesh.Extras?.TargetNames
                 : null;
 
-            MeshGeneratorBase generator;
             primitiveSet.BuildAndDispose(out primIndexArray, out primitives, out var subMeshes);
-            var meshSubset = new MeshSubset(meshIndex, meshNumeration, primIndexArray);
-#if DRACO_IS_ENABLED
-            if (primitives[0].IsDracoCompressed)
-            {
-                generator = new DracoMeshGenerator(
-                    primitives, morphTargetNames, mesh.Name, this, m_BufferStore, DeferAgent, Logger);
-            }
-            else
-#endif
-            {
-                generator = new MeshGenerator(
-                    primitives, subMeshes, morphTargetNames, mesh.Name, this, m_BufferStore, DeferAgent, Logger);
-            }
+            var generator = new MeshGenerator(
+                primitives, subMeshes, morphTargetNames, mesh.Name, this, m_BufferStore, Deferrer, Logger,
+                m_Settings.NormalizeBoneWeights);
 
             var meshOrder = new MeshOrder(generator);
-            meshOrder.AddRecipient(meshSubset);
+            meshOrder.AddRecipient(new MeshSubset(meshIndex, meshNumeration, primIndexArray));
 
             return meshOrder;
+        }
+
+        bool OrderGeneratedMesh(
+            IPrimitiveSet primitiveSet,
+            Mesh mesh,
+            int meshIndex,
+            int meshNumeration,
+            IMeshGenerator addon,
+            Dictionary<Task<GeneratedMesh>, MeshOrder> generatedSets,
+            CancellationToken cancellationToken,
+            out int[] primIndexArray
+            )
+        {
+            primitiveSet.BuildAndDispose(out primIndexArray, out _, out _);
+            var task = addon.GenerateMeshAsync(meshIndex, primIndexArray, cancellationToken);
+            if (task == null)
+            {
+                Logger?.Error($"Mesh {meshIndex}: an import add-on chose to generate the mesh but returned no task creating it.");
+                return false;
+            }
+
+            if (!generatedSets.TryGetValue(task, out var meshOrder))
+            {
+                meshOrder = new MeshOrder(AddMorphTargets(task, mesh, primIndexArray, meshIndex));
+                generatedSets[task] = meshOrder;
+                m_MeshOrders.Add(meshOrder);
+            }
+            meshOrder.AddRecipient(new MeshSubset(meshIndex, meshNumeration, primIndexArray));
+            return true;
+        }
+
+        Task<GeneratedMesh> AddMorphTargets(
+            Task<GeneratedMesh> meshTask,
+            Mesh mesh,
+            int[] primIndexArray,
+            int meshIndex
+            )
+        {
+            var morphTargets = mesh.Primitives[primIndexArray[0]].Targets;
+            if (morphTargets is not { Count: > 0 })
+            {
+                return meshTask;
+            }
+
+            var vertexIntervals = new int[primIndexArray.Length];
+            var subMeshVertexCounts = new int[primIndexArray.Length];
+            var vertexCount = 0;
+            for (var subMesh = 0; subMesh < primIndexArray.Length; subMesh++)
+            {
+                var positionAccessor = mesh.Primitives[primIndexArray[subMesh]].Attributes?.Position is { } position
+                    ? m_BufferStore.GetAccessor(position)
+                    : null;
+                if (positionAccessor == null)
+                {
+                    LogGeneratedMorphTargetsDropped(meshIndex);
+                    return meshTask;
+                }
+                vertexIntervals[subMesh] = vertexCount;
+                subMeshVertexCounts[subMesh] = positionAccessor.Count;
+                vertexCount += positionAccessor.Count;
+            }
+
+            var morphTargetsGenerator = new MorphTargetsGenerator(
+                vertexCount,
+                primIndexArray.Length,
+                morphTargets.Count,
+                mesh.Extras?.TargetNames,
+                morphTargets[0].Normal.HasValue,
+                morphTargets[0].Tangent.HasValue,
+                m_BufferStore,
+                Deferrer,
+                Logger
+                );
+            var morphTargetsRead = true;
+            for (var subMesh = 0; morphTargetsRead && subMesh < primIndexArray.Length; subMesh++)
+            {
+                var targets = mesh.Primitives[primIndexArray[subMesh]].Targets;
+                for (var morphTargetIndex = 0; morphTargetsRead && morphTargetIndex < targets.Count; morphTargetIndex++)
+                {
+                    if (!morphTargetsGenerator.AddMorphTarget(
+                            vertexIntervals[subMesh],
+                            subMeshVertexCounts[subMesh],
+                            subMesh,
+                            morphTargetIndex,
+                            targets[morphTargetIndex],
+                            Logger))
+                    {
+                        Logger?.Error(LogCode.MorphTargetContextFail);
+                        morphTargetsRead = false;
+                    }
+                }
+            }
+
+            return ApplyMorphTargetsAsync(
+                meshTask,
+                morphTargetsGenerator,
+                morphTargetsGenerator.GetJobHandle(),
+                morphTargetsRead,
+                vertexCount,
+                meshIndex
+                );
+        }
+
+        async Task<GeneratedMesh> ApplyMorphTargetsAsync(
+            Task<GeneratedMesh> meshTask,
+            MorphTargetsGenerator morphTargetsGenerator,
+            JobHandle jobHandle,
+            bool morphTargetsRead,
+            int vertexCount,
+            int meshIndex
+            )
+        {
+            try
+            {
+                var generated = await meshTask;
+                var mesh = generated.Mesh;
+                if (ReferenceEquals(mesh, null))
+                {
+                    return generated;
+                }
+
+                if (generated.AcceptsMorphTargets && !morphTargetsRead)
+                {
+                    DestroyUtils.SafeDestroy(mesh);
+                    return default;
+                }
+
+                if (!generated.AcceptsMorphTargets || mesh.vertexCount != vertexCount)
+                {
+                    LogGeneratedMorphTargetsDropped(meshIndex);
+                    return generated;
+                }
+
+                while (!jobHandle.IsCompleted)
+                {
+                    await Task.Yield();
+                }
+                jobHandle.Complete();
+                await morphTargetsGenerator.ApplyOnMeshAndDisposeAsync(mesh);
+                return generated;
+            }
+            finally
+            {
+                jobHandle.Complete();
+                morphTargetsGenerator.Dispose();
+            }
+        }
+
+        void LogGeneratedMorphTargetsDropped(int meshIndex)
+        {
+            Logger?.Warning($"Mesh {meshIndex}: morph targets are not applied to a mesh an import add-on generates.");
+        }
+
+        (IMeshGenerator addon, MeshPrimitiveHandling handling)[][] GetMeshPrimitiveHandlings(
+            QueryableList<IMeshGenerator> addons,
+            int meshCount
+            )
+        {
+            if (addons == null)
+            {
+                return null;
+            }
+
+            var handlings = new (IMeshGenerator, MeshPrimitiveHandling)[meshCount][];
+            for (var meshIndex = 0; meshIndex < meshCount; meshIndex++)
+            {
+                var primitiveCount = Root.Meshes[meshIndex].Primitives.Count;
+                handlings[meshIndex] = new (IMeshGenerator, MeshPrimitiveHandling)[primitiveCount];
+                for (var primitiveIndex = 0; primitiveIndex < primitiveCount; primitiveIndex++)
+                {
+                    handlings[meshIndex][primitiveIndex] = GetMeshPrimitiveHandling(addons, meshIndex, primitiveIndex);
+                }
+            }
+
+            return handlings;
+        }
+
+        static (IMeshGenerator addon, MeshPrimitiveHandling handling) GetMeshPrimitiveHandling(
+            QueryableList<IMeshGenerator> addons,
+            int meshIndex,
+            int primitiveIndex
+            )
+        {
+            foreach (var addon in addons)
+            {
+                var handling = addon.GetMeshPrimitiveHandling(meshIndex, primitiveIndex);
+                if (handling is MeshPrimitiveHandling.Omit or MeshPrimitiveHandling.Generate)
+                {
+                    return (addon, handling);
+                }
+            }
+
+            return (null, MeshPrimitiveHandling.Default);
         }
 
         void SetAccessorUsage(int index, AccessorUsage newUsage)
@@ -3458,7 +3995,7 @@ namespace Unity.Cloud.Gltfast
                             .Reinterpret<Matrix4x4>().ToArray();
                     }
                     Profiler.EndSample();
-                    await DeferAgent.BreakPointAsync();
+                    await Deferrer.YieldAsync(cancellationToken);
                 }
             }
         }
@@ -3843,7 +4380,6 @@ namespace Unity.Cloud.Gltfast
         static void ResetStaticsOnLoad()
         {
             // Reset static state
-            s_DefaultDeferAgent = null;
             s_MeshComparer = new();
         }
 #endif // UNITY_EDITOR

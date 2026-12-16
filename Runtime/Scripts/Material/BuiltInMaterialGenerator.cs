@@ -39,13 +39,13 @@ namespace Unity.Cloud.Gltfast.Materials
 
 #if UNITY_EDITOR
         const string k_ShaderPathPrefix = "Packages/" + GltfGlobals.GltfPackageName + "/Runtime/Shader/Built-In/";
-        const string k_PbrMetallicRoughnessShaderPath = "glTFPbrMetallicRoughness.shader";
-        const string k_PbrSpecularGlossinessShaderPath = "glTFPbrSpecularGlossiness.shader";
-        const string k_UnlitShaderPath = "glTFUnlit.shader";
+        const string k_PbrMetallicRoughnessShaderPath = "pbrMetallicRoughness.shader";
+        const string k_PbrSpecularGlossinessShaderPath = "pbrSpecularGlossiness.shader";
+        const string k_UnlitShaderPath = "unlit.shader";
 #else
-        const string k_PbrMetallicRoughnessShaderName = "glTF/PbrMetallicRoughness";
-        const string k_PbrSpecularGlossinessShaderName = "glTF/PbrSpecularGlossiness";
-        const string k_UnlitShaderName = "glTF/Unlit";
+        const string k_PbrMetallicRoughnessShaderName = "glTF/built-in/pbrMetallicRoughness";
+        const string k_PbrSpecularGlossinessShaderName = "glTF/built-in/pbrSpecularGlossiness";
+        const string k_UnlitShaderName = "glTF/built-in/unlit";
 #endif
 
         Shader m_PbrMetallicRoughnessShader;
@@ -383,11 +383,11 @@ namespace Unity.Cloud.Gltfast.Materials
                     break;
             }
 
-            material.SetVector(MaterialProperty.BaseColor, baseColorLinear.gamma);
+            material.SetVector(MaterialProperty.BaseColor, baseColorLinear);
 
             if (gltfMaterial.EmissiveFactor != Objects.Color.Black)
             {
-                material.SetColor(MaterialProperty.EmissiveFactor, gltfMaterial.EmissiveFactor);
+                material.SetVector(MaterialProperty.EmissiveFactor, (UnityEngine.Color)gltfMaterial.EmissiveFactor);
                 material.EnableKeyword(k_EmissionKeyword);
             }
 

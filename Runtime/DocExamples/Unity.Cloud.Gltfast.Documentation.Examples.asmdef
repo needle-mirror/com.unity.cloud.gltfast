@@ -5,7 +5,8 @@
         "Unity.Burst",
         "Unity.Mathematics",
         "Unity.Cloud.Gltfast",
-        "Unity.Cloud.Gltfast.Export"
+        "Unity.Cloud.Gltfast.Export",
+        "Unity.Cloud.Gltfast.Metadata"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
@@ -24,6 +25,11 @@
             "name": "com.unity.modules.imageconversion",
             "expression": "",
             "define": "UNITY_IMAGECONVERSION"
+        },
+        {
+            "name": "Unity",
+            "expression": "6000.0.42f1",
+            "define": "UNITY_IMAGECONVERSION_SPAN"
         }
     ],
     "noEngineReferences": false

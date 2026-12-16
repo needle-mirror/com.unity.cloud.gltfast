@@ -10,6 +10,7 @@
   * [Export](ExportEditor.md)
 * [Project Setup](ProjectSetup.md)
 * Use Cases
+  * [Inspect node extras](UseCaseNodeExtras.md)
   * [Use glTFast Add-on API to import custom data](UseCaseCustomExtras.md)
   * [Batch export scene roots to glTF files](UseCaseBatchExport.md)
 * [Development](development.md)

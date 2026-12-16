@@ -78,6 +78,31 @@ namespace Unity.Cloud.Gltfast
             set => anisotropicFilterLevel = value;
         }
 
+        /// <inheritdoc cref="Unity.Cloud.Gltfast.MeshDataHandling"/>
+        /// <remarks>
+        /// Ignored in the Editor outside Play Mode, where mesh data is always kept readable: releasing the
+        /// CPU copy would leave a serialized mesh without its vertex data.
+        /// </remarks>
+        public MeshDataHandling MeshDataHandling
+        {
+            get => meshDataHandling;
+            set => meshDataHandling = value;
+        }
+
+        /// <summary>
+        /// Re-normalizes imported bone weights whose sum deviates from one.
+        /// </summary>
+        /// <remarks>
+        /// Only consulted where the <i>Skin Weights</i> quality setting allows four bones per vertex. Below four, and
+        /// for design-time import outside Play Mode, re-normalization always runs.
+        /// Does not apply to Draco compressed meshes, which carry their bone weights through their own decoder.
+        /// </remarks>
+        public bool NormalizeBoneWeights
+        {
+            get => normalizeBoneWeights;
+            set => normalizeBoneWeights = value;
+        }
+
         [SerializeField]
         [Tooltip("Controls how node names are created.")]
         NameImportMethod nodeNameMethod = NameImportMethod.Original;
@@ -105,5 +130,13 @@ namespace Unity.Cloud.Gltfast
         [SerializeField]
         [Tooltip("Anisotropic filtering level for imported textures.")]
         int anisotropicFilterLevel = 1;
+
+        [SerializeField]
+        [Tooltip("Controls when mesh data is uploaded to the GPU and whether its CPU copy is released.")]
+        MeshDataHandling meshDataHandling = MeshDataHandling.UploadOnFirstUse;
+
+        [SerializeField]
+        [Tooltip("Re-normalize imported bone weights whose sum deviates from one.")]
+        bool normalizeBoneWeights;
     }
 }

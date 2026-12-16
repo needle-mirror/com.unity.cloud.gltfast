@@ -325,7 +325,7 @@ namespace Unity.Cloud.Gltfast.Export
             if (uMaterial.HasProperty(mainTexProperty))
             {
                 // TODO if additive particle, render black into alpha
-                // TODO use private Material.GetFirstPropertyNameIdByAttribute here, supported from 2020.1+
+                // TODO use private Material.GetFirstPropertyNameIdByAttribute here
                 var mainTex = uMaterial.GetTexture(mainTexProperty);
 
                 if (mainTex)

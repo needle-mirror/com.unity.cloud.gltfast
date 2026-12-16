@@ -1,0 +1,16 @@
+{
+    "name": "Unity.Cloud.Gltfast.Metadata",
+    "rootNamespace": "Unity.Cloud.Gltfast.Metadata",
+    "references": [
+        "Unity.Cloud.Gltfast"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

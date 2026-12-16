@@ -14,7 +14,7 @@ using Material = UnityEngine.Material;
 namespace Unity.Cloud.Gltfast.Export
 {
     /// <summary>
-    /// Converts Unity Materials that use the glTFast shader `glTF/Unlit` to glTF materials
+    /// Converts Unity Materials that use the glTFast shader `glTF/built-in/unlit` to glTF materials
     /// </summary>
     [MovedFrom(true, sourceNamespace: "GLTFast.Export", sourceAssembly: "glTFast.Export")]
     public class GltfUnlitMaterialExporter : IMaterialExport
@@ -85,7 +85,7 @@ namespace Unity.Cloud.Gltfast.Export
                 && baseColor != Color.white)
             {
                 material.PbrMetallicRoughness ??= new PbrMetallicRoughness();
-                material.PbrMetallicRoughness.BaseColorFactor = baseColor.linear;
+                material.PbrMetallicRoughness.BaseColorFactor = baseColor;
             }
 
             return material;

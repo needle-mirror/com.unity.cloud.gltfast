@@ -22,6 +22,7 @@ namespace Unity.Cloud.Gltfast
     class MeshGenerator : MeshGeneratorBase
     {
         VertexBufferGeneratorBase m_VertexData;
+        readonly Deferrer m_Deferrer;
 
         IndicesData m_Indices;
 
@@ -44,16 +45,18 @@ namespace Unity.Cloud.Gltfast
             string meshName,
             IGltfReadable gltf,
             BufferStore buffers,
-            IDeferAgent deferAgent,
-            ICodeLogger logger
+            Deferrer deferrer,
+            ICodeLogger logger,
+            bool normalizeBoneWeights
         )
             : base(meshName)
         {
+            m_Deferrer = deferrer;
             m_Primitives = primitives;
             m_SubMeshAssignments = subMeshAssignments;
-            if (CreateVertexGenerator(gltf, buffers, logger, out var hasNormals, out var hasTangents))
+            if (CreateVertexGenerator(gltf, buffers, logger, normalizeBoneWeights, out var hasNormals, out var hasTangents))
             {
-                CreateMorphTargetGenerator(morphTargetNames, hasNormals, hasTangents, buffers, deferAgent, logger);
+                CreateMorphTargetGenerator(morphTargetNames, hasNormals, hasTangents, buffers, deferrer, logger);
                 m_CreationTask = GenerateMesh(buffers, logger);
             }
         }
@@ -62,6 +65,7 @@ namespace Unity.Cloud.Gltfast
             IGltfReadable gltf,
             BufferStore buffers,
             ICodeLogger logger,
+            bool normalizeBoneWeights,
             out bool hasNormals,
             out bool hasTangents
             )
@@ -77,13 +81,13 @@ namespace Unity.Cloud.Gltfast
             switch (mainBufferType)
             {
                 case MainBufferType.Position:
-                    m_VertexData = new VertexBufferGenerator<Vertex.VPos>(m_Primitives.Count, buffers, logger);
+                    m_VertexData = new VertexBufferGenerator<Vertex.VPos>(m_Primitives.Count, buffers, logger, normalizeBoneWeights);
                     break;
                 case MainBufferType.PosNorm:
-                    m_VertexData = new VertexBufferGenerator<Vertex.VPosNorm>(m_Primitives.Count, buffers, logger);
+                    m_VertexData = new VertexBufferGenerator<Vertex.VPosNorm>(m_Primitives.Count, buffers, logger, normalizeBoneWeights);
                     break;
                 case MainBufferType.PosNormTan:
-                    m_VertexData = new VertexBufferGenerator<Vertex.VPosNormTan>(m_Primitives.Count, buffers, logger);
+                    m_VertexData = new VertexBufferGenerator<Vertex.VPosNormTan>(m_Primitives.Count, buffers, logger, normalizeBoneWeights);
                     break;
                 default:
                     logger?.Error(LogCode.BufferMainInvalidType, mainBufferType.ToString());
@@ -180,7 +184,7 @@ namespace Unity.Cloud.Gltfast
             bool hasNormals,
             bool hasTangents,
             BufferStore buffers,
-            IDeferAgent deferAgent,
+            Deferrer deferrer,
             ICodeLogger logger
             )
         {
@@ -195,7 +199,7 @@ namespace Unity.Cloud.Gltfast
                     hasNormals,
                     hasTangents,
                     buffers,
-                    deferAgent,
+                    deferrer,
                     logger
                 );
             }
@@ -203,7 +207,7 @@ namespace Unity.Cloud.Gltfast
 
         async Task<Mesh> GenerateMesh(BufferStore buffers, ICodeLogger logger)
         {
-            if (!await m_VertexData.CreateVertexBufferAsync())
+            if (!await m_VertexData.CreateVertexBufferAsync(m_Deferrer))
                 return null;
 
             var indexFormat = IndexFormat.UInt16;
@@ -266,6 +270,7 @@ namespace Unity.Cloud.Gltfast
                             LogCode.IndexCountInvalid,
                             accessor.Count.ToString()
                         );
+                        CompleteJobs(tmpList);
                         return null;
                     }
 
@@ -273,18 +278,18 @@ namespace Unity.Cloud.Gltfast
 
                     m_Indices.Allocate(subMeshIndex, indexCount);
 
-                    var status = buffers.TryGetBufferView(
-                        accessor.BufferView.Value,
-                        out var accessorData,
-                        out _,
-                        accessor.ByteOffset,
-                        accessor.ByteSize
-                    );
-
-                    if (status != BufferAccessStatus.Success)
+                    if (!accessor.BufferView.HasValue
+                        || buffers.TryGetBufferView(
+                            accessor.BufferView.Value,
+                            out var accessorData,
+                            out _,
+                            accessor.ByteOffset,
+                            accessor.ByteSize
+                        ) != BufferAccessStatus.Success)
                     {
                         logger?.Error(LogCode.AccessorAccessFailed, GltfIndex.Describe(primitive.Indices));
-                        continue;
+                        CompleteJobs(tmpList);
+                        return null;
                     }
 
                     Assert.AreEqual(accessor.Type.Value, AccessorType.Scalar);
@@ -309,18 +314,17 @@ namespace Unity.Cloud.Gltfast
                         }
                     }
                     if (!getIndicesJob.HasValue)
+                    {
+                        CompleteJobs(tmpList);
                         return null;
+                    }
 
                     switch (primitive.Mode)
                     {
                         case PrimitiveMode.LineLoop:
                         {
                             // Wait for indices to be ready.
-                            while (!getIndicesJob.Value.IsCompleted)
-                            {
-                                await Task.Yield();
-                            }
-                            getIndicesJob.Value.Complete();
+                            await m_Deferrer.WaitAsync(getIndicesJob.Value);
 
                             if (indexFormat == IndexFormat.UInt16)
                             {
@@ -407,12 +411,18 @@ namespace Unity.Cloud.Gltfast
 
             if (m_MorphTargetsGenerator != null)
             {
-                for (var subMeshIndex = 0; subMeshIndex < m_Primitives.Count; subMeshIndex++)
+                var morphTargetsAdded = true;
+                for (var subMeshIndex = 0; morphTargetsAdded && subMeshIndex < m_Primitives.Count; subMeshIndex++)
                 {
                     var primitive = m_Primitives[subMeshIndex];
-                    AddMorphTargets(subMeshIndex, primitive, logger);
+                    morphTargetsAdded = AddMorphTargets(subMeshIndex, primitive, logger);
                 }
                 tmpList.Add(m_MorphTargetsGenerator.GetJobHandle());
+                if (!morphTargetsAdded)
+                {
+                    CompleteJobs(tmpList);
+                    return null;
+                }
             }
 
             await AwaitJobs(tmpList);
@@ -420,16 +430,23 @@ namespace Unity.Cloud.Gltfast
             return await BuildMeshResultAsync(logger);
         }
 
-        void AddMorphTargets(int subMesh, MeshPrimitive primitive, ICodeLogger logger)
+        static void CompleteJobs(List<JobHandle> handles)
         {
-            if (m_MorphTargetsGenerator == null)
-                return;
-            var vertexOffset = m_VertexData.VertexIntervals[subMesh];
+            foreach (var handle in handles)
+            {
+                handle.Complete();
+            }
+        }
+
+        bool AddMorphTargets(int subMesh, MeshPrimitive primitive, ICodeLogger logger)
+        {
+            m_VertexData.GetVertexRange(subMesh, out var vertexOffset, out var vertexCount);
             for (var morphTargetIndex = 0; morphTargetIndex < primitive.Targets.Count; morphTargetIndex++)
             {
                 var morphTarget = primitive.Targets[morphTargetIndex];
                 var success = m_MorphTargetsGenerator.AddMorphTarget(
                     vertexOffset,
+                    vertexCount,
                     subMesh,
                     morphTargetIndex,
                     morphTarget,
@@ -438,8 +455,10 @@ namespace Unity.Cloud.Gltfast
                 if (!success)
                 {
                     logger?.Error(LogCode.MorphTargetContextFail);
+                    return false;
                 }
             }
+            return true;
         }
 
         async Task<Mesh> BuildMeshResultAsync(ICodeLogger logger)
@@ -542,12 +561,6 @@ namespace Unity.Cloud.Gltfast
             {
                 await m_MorphTargetsGenerator.ApplyOnMeshAndDisposeAsync(msh);
             }
-
-#if GLTFAST_KEEP_MESH_DATA
-            Profiler.BeginSample("UploadMeshData");
-            msh.UploadMeshData(false);
-            Profiler.EndSample();
-#endif
 
             Profiler.EndSample();
 
@@ -842,18 +855,14 @@ namespace Unity.Cloud.Gltfast
             Profiler.EndSample();
         }
 
-        static async Task AwaitJobs(List<JobHandle> tmpList)
+        async Task AwaitJobs(List<JobHandle> tmpList)
         {
             if (tmpList.Count > 0)
             {
                 var jobHandles = new NativeArray<JobHandle>(tmpList.ToArray(), Allocator.Persistent);
                 var allJobs = JobHandle.CombineDependencies(jobHandles);
                 jobHandles.Dispose();
-                while (!allJobs.IsCompleted)
-                {
-                    await Task.Yield();
-                }
-                allJobs.Complete();
+                await m_Deferrer.WaitAsync(allJobs);
             }
         }
     }

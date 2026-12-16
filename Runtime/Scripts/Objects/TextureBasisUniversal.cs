@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Unity Technologies and the glTFast authors
 // SPDX-License-Identifier: Apache-2.0
 
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using UnityEngine.Scripting.APIUpdating;
 
 namespace Unity.Cloud.Gltfast.Objects

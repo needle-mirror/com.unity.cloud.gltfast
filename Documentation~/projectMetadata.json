@@ -1,5 +1,5 @@
 {
-    "pmdt-additional-preprocessors": "UNITY_PHYSICS;UNITY_IMAGECONVERSION;UNITY_WEBREQUEST_TEXTURE;UNITY_ANIMATION",
+    "pmdt-additional-preprocessors": "UNITY_IMAGECONVERSION;UNITY_WEBREQUEST_TEXTURE;UNITY_ANIMATION",
     "additional-dependencies": {
         "com.unity.cloud.draco": "5.4.3",
         "com.unity.cloud.ktx": "3.6.3",

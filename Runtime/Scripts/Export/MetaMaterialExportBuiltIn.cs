@@ -11,6 +11,8 @@ namespace Unity.Cloud.Gltfast.Export
 
     class MetaMaterialExportBuiltIn : IMaterialExport
     {
+        const string k_GltfBuiltInShaderPrefix = "glTF/built-in/";
+
         static IMaterialExport s_LitMaterialExport;
         static IMaterialExport s_GltfBuiltInMaterialExport;
         static IMaterialExport s_GltfUnlitMaterialExport;
@@ -56,6 +58,12 @@ namespace Unity.Cloud.Gltfast.Export
 
             materialExport = null;
             return false;
+        }
+
+        internal static bool IsGltfShaderGraph(string shaderName)
+        {
+            return shaderName.StartsWith("glTF/", StringComparison.Ordinal)
+                && !shaderName.StartsWith(k_GltfBuiltInShaderPrefix, StringComparison.Ordinal);
         }
 
         internal static bool TryFindMatchingGltfUnlitMaterialExport(

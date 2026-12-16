@@ -58,7 +58,7 @@ half MetallicSetup_Reflectivity()
 
 half SpecularSetup_Reflectivity()
 {
-    return SpecularStrength(specularFactor.rgb);
+    return SpecularStrength(ColorFactor(specularFactor.rgb));
 }
 
 half RoughnessSetup_Reflectivity()

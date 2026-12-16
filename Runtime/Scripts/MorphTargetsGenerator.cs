@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Unity.Cloud.Gltfast.Logging;
 using Unity.Cloud.Gltfast.Objects;
@@ -17,11 +16,11 @@ using Mesh = UnityEngine.Mesh;
 namespace Unity.Cloud.Gltfast
 {
 
-    class MorphTargetsGenerator
+    class MorphTargetsGenerator : IDisposable
     {
-        readonly IReadOnlyList<string> m_MorphTargetNames;
+        readonly MorphTargetNames m_MorphTargetNames;
         readonly BufferStore m_Buffers;
-        readonly IDeferAgent m_DeferAgent;
+        readonly Deferrer m_Deferrer;
 
         MorphTargetGenerator[] m_Contexts;
         NativeArray<JobHandle> m_Handles;
@@ -34,13 +33,13 @@ namespace Unity.Cloud.Gltfast
             bool hasNormals,
             bool hasTangents,
             BufferStore buffers,
-            IDeferAgent deferAgent,
+            Deferrer deferrer,
             ICodeLogger logger
             )
         {
-            m_MorphTargetNames = morphTargetNames;
+            m_MorphTargetNames = new MorphTargetNames(morphTargetNames);
             m_Buffers = buffers;
-            m_DeferAgent = deferAgent;
+            m_Deferrer = deferrer;
 
             m_Contexts = new MorphTargetGenerator[morphTargetCount];
             for (var i = 0; i < morphTargetCount; i++)
@@ -52,6 +51,7 @@ namespace Unity.Cloud.Gltfast
 
         public bool AddMorphTarget(
             int offset,
+            int vertexCount,
             int subMesh,
             int morphTargetIndex,
             MorphTarget morphTarget,
@@ -62,6 +62,7 @@ namespace Unity.Cloud.Gltfast
             var jobHandle = morphTargetGenerator.ScheduleMorphTargetJobs(
                 morphTarget,
                 offset,
+                vertexCount,
                 m_Buffers,
                 logger
                 );
@@ -88,11 +89,31 @@ namespace Unity.Cloud.Gltfast
             for (var index = 0; index < m_Contexts.Length; index++)
             {
                 var context = m_Contexts[index];
-                context.AddToMesh(mesh, m_MorphTargetNames?[index] ?? index.ToString());
+                context.AddToMesh(mesh, m_MorphTargetNames.GetBlendShapeName(index));
                 context.Dispose();
-                await m_DeferAgent.BreakPointAsync();
+                await m_Deferrer.YieldAsync();
             }
             m_Contexts = null;
+        }
+
+        internal bool IsDisposed => m_Contexts == null && !m_Handles.IsCreated;
+
+        public void Dispose()
+        {
+            if (m_Contexts != null)
+            {
+                foreach (var context in m_Contexts)
+                {
+                    context?.Dispose();
+                }
+
+                m_Contexts = null;
+            }
+
+            if (m_Handles.IsCreated)
+            {
+                m_Handles.Dispose();
+            }
         }
     }
 
@@ -102,65 +123,72 @@ namespace Unity.Cloud.Gltfast
         Vector3[] m_Normals;
         Vector3[] m_Tangents;
 
-        GCHandle m_PositionsHandle;
-        GCHandle m_NormalsHandle;
-        GCHandle m_TangentsHandle;
+        PinnedManagedArray m_PositionsPin;
+        PinnedManagedArray m_NormalsPin;
+        PinnedManagedArray m_TangentsPin;
 
         public MorphTargetGenerator(int vertexCount, bool hasNormals, bool hasTangents)
         {
             m_Positions = new Vector3[vertexCount];
-            m_PositionsHandle = GCHandle.Alloc(m_Positions, GCHandleType.Pinned);
+            m_PositionsPin.Pin(m_Positions);
 
             if (hasNormals)
             {
                 m_Normals = new Vector3[vertexCount];
-                m_NormalsHandle = GCHandle.Alloc(m_Normals, GCHandleType.Pinned);
+                m_NormalsPin.Pin(m_Normals);
             }
 
             if (hasTangents)
             {
                 m_Tangents = new Vector3[vertexCount];
-                m_TangentsHandle = GCHandle.Alloc(m_Tangents, GCHandleType.Pinned);
+                m_TangentsPin.Pin(m_Tangents);
             }
         }
+
+        internal bool IsAnyHandleAllocated =>
+            m_PositionsPin.IsAllocated || m_NormalsPin.IsAllocated || m_TangentsPin.IsAllocated;
 
         public unsafe JobHandle? ScheduleMorphTargetJobs(
             MorphTarget morphTarget,
             int offset,
+            int vertexCount,
             BufferStore buffers,
             ICodeLogger logger
         )
         {
             Profiler.BeginSample("ScheduleMorphTargetJobs");
 
-            buffers.GetAccessorAndData(
-                morphTarget.Position.Value,
-                out var posAcc,
-                out var posData,
-                out _
-                );
+            if (!TryGetAccessor(buffers, morphTarget.Position.Value, vertexCount, logger, out var posAcc))
+            {
+                Profiler.EndSample();
+                return null;
+            }
 
             var jobCount = 1;
             if (posAcc.IsSparse && posAcc.BufferView.HasValue)
                 jobCount++;
 
             Accessor nrmAcc = null;
-            void* nrmInput = null;
-            int? nrmInputByteStride = null;
 
             if (morphTarget.Normal.HasValue)
             {
-                buffers.GetAccessorAndData(morphTarget.Normal.Value, out nrmAcc, out nrmInput, out nrmInputByteStride);
+                if (!TryGetAccessor(buffers, morphTarget.Normal.Value, vertexCount, logger, out nrmAcc))
+                {
+                    Profiler.EndSample();
+                    return null;
+                }
                 jobCount += nrmAcc.IsSparse && nrmAcc.BufferView.HasValue ? 2 : 1;
             }
 
             Accessor tanAcc = null;
-            void* tanInput = null;
-            int? tanInputByteStride = null;
 
             if (morphTarget.Tangent.HasValue)
             {
-                buffers.GetAccessorAndData(morphTarget.Tangent.Value, out tanAcc, out tanInput, out tanInputByteStride);
+                if (!TryGetAccessor(buffers, morphTarget.Tangent.Value, vertexCount, logger, out tanAcc))
+                {
+                    Profiler.EndSample();
+                    return null;
+                }
                 jobCount += tanAcc.IsSparse && tanAcc.BufferView.HasValue ? 2 : 1;
             }
 
@@ -168,35 +196,25 @@ namespace Unity.Cloud.Gltfast
             var handleIndex = 0;
 
             if (!SchedulePositionsJobs(
-                    offset, buffers, posData, morphTarget.Position.Value,
+                    offset, buffers, morphTarget.Position.Value,
                     posAcc, handles, ref handleIndex, logger)
-               )
-            {
-                return null;
-            }
-
-            if (nrmAcc != null
-                && !ScheduleNormalsJobs(
-                    offset,
-                    buffers,
-                    morphTarget.Normal.Value,
-                    nrmAcc,
-                    nrmInput,
-                    nrmInputByteStride,
-                    handles,
-                    ref handleIndex,
-                    logger)
+                || (nrmAcc != null
+                    && !ScheduleNormalsJobs(
+                        offset,
+                        buffers,
+                        morphTarget.Normal.Value,
+                        nrmAcc,
+                        handles,
+                        ref handleIndex,
+                        logger))
+                || (tanAcc != null
+                    && !ScheduleTangentsJobs(
+                        offset, buffers, morphTarget.Tangent.Value, tanAcc,
+                        handles, ref handleIndex, logger))
                 )
             {
-                return null;
-            }
-
-            if (tanAcc != null
-                && !ScheduleTangentsJobs(
-                    offset, buffers, morphTarget.Tangent.Value, tanAcc, tanInput, tanInputByteStride,
-                    handles, handleIndex, logger)
-                )
-            {
+                VertexBufferGeneratorBase.CompleteAndDispose(handles);
+                Profiler.EndSample();
                 return null;
             }
 
@@ -206,10 +224,26 @@ namespace Unity.Cloud.Gltfast
             return handle;
         }
 
+        static bool TryGetAccessor(
+            BufferStore buffers,
+            int index,
+            int vertexCount,
+            ICodeLogger logger,
+            out Accessor accessor
+            )
+        {
+            accessor = buffers.GetAccessor(index);
+            if (accessor == null || accessor.Count > vertexCount)
+            {
+                logger?.Error(LogCode.AccessorAccessFailed, index.ToString());
+                return false;
+            }
+            return true;
+        }
+
         unsafe bool SchedulePositionsJobs(
             int offset,
             BufferStore buffers,
-            void* posData,
             int accessorIndex,
             Accessor posAcc,
             NativeArray<JobHandle> handles,
@@ -219,59 +253,9 @@ namespace Unity.Cloud.Gltfast
         {
             fixed (void* dest = &m_Positions[offset])
             {
-                JobHandle? h = null;
-                if (posData != null)
-                {
-                    h = VertexBufferGeneratorBase.GetVector3Job(
-                        buffers,
-                        accessorIndex,
-                        posAcc,
-                        (float3*)dest,
-                        12,
-                        logger,
-                        posAcc.Normalized,
-                        false // positional data never needs to be normalized
-                    );
-                    if (h.HasValue)
-                    {
-                        handles[handleIndex] = h.Value;
-                        handleIndex++;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
-                }
-                if (posAcc.IsSparse)
-                {
-                    buffers.GetAccessorSparseIndices(posAcc.Sparse.Indices, out var posIndexData);
-                    buffers.GetAccessorSparseValues(posAcc.Sparse.Values, out var posValueData);
-                    var sparseJobHandle = VertexBufferGeneratorBase.GetVector3SparseJob(
-                        posIndexData,
-                        posValueData,
-                        posAcc.Sparse.Count,
-                        posAcc.Sparse.Indices.ComponentType,
-                        posAcc.ComponentType,
-                        (float3*)dest,
-                        12,
-                        dependsOn: ref h,
-                        posAcc.Normalized
-                    );
-                    if (sparseJobHandle.HasValue)
-                    {
-                        handles[handleIndex] = sparseJobHandle.Value;
-                        handleIndex++;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
-                }
+                return ScheduleVector3Jobs(
+                    buffers, accessorIndex, posAcc, (float3*)dest, handles, ref handleIndex, logger);
             }
-
-            return true;
         }
 
         unsafe bool ScheduleNormalsJobs(
@@ -279,8 +263,6 @@ namespace Unity.Cloud.Gltfast
             BufferStore buffers,
             int normalsIndex,
             Accessor nrmAcc,
-            void* nrmInput,
-            int? nrmInputByteStride,
             NativeArray<JobHandle> handles,
             ref int handleIndex,
             ICodeLogger logger
@@ -288,59 +270,9 @@ namespace Unity.Cloud.Gltfast
         {
             fixed (void* dest = &(m_Normals[offset]))
             {
-                JobHandle? h = null;
-                if (nrmAcc.BufferView.HasValue)
-                {
-                    h = VertexBufferGeneratorBase.GetVector3Job(
-                        buffers,
-                        normalsIndex,
-                        nrmAcc,
-                        (float3*)dest,
-                        12,
-                        logger,
-                        nrmAcc.Normalized,
-                        false // morph target normals are deltas -> don't normalize
-                    );
-                    if (h.HasValue)
-                    {
-                        handles[handleIndex] = h.Value;
-                        handleIndex++;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
-                }
-                if (nrmAcc.IsSparse)
-                {
-                    buffers.GetAccessorSparseIndices(nrmAcc.Sparse.Indices, out var indexData);
-                    buffers.GetAccessorSparseValues(nrmAcc.Sparse.Values, out var valueData);
-                    var sparseJobHandle = VertexBufferGeneratorBase.GetVector3SparseJob(
-                        indexData,
-                        valueData,
-                        nrmAcc.Sparse.Count,
-                        nrmAcc.Sparse.Indices.ComponentType,
-                        nrmAcc.ComponentType,
-                        (float3*)dest,
-                        12,
-                        dependsOn: ref h,
-                        nrmAcc.Normalized
-                    );
-                    if (sparseJobHandle.HasValue)
-                    {
-                        handles[handleIndex] = sparseJobHandle.Value;
-                        handleIndex++;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
-                }
+                return ScheduleVector3Jobs(
+                    buffers, normalsIndex, nrmAcc, (float3*)dest, handles, ref handleIndex, logger);
             }
-
-            return true;
         }
 
         unsafe bool ScheduleTangentsJobs(
@@ -348,64 +280,67 @@ namespace Unity.Cloud.Gltfast
             BufferStore buffers,
             int tangentsIndex,
             Accessor tanAcc,
-            void* tanInput,
-            int? tanInputByteStride,
             NativeArray<JobHandle> handles,
-            int handleIndex,
+            ref int handleIndex,
             ICodeLogger logger
             )
         {
             fixed (void* dest = &(m_Tangents[offset]))
             {
-                JobHandle? h = null;
-                if (tanAcc.BufferView.HasValue)
+                return ScheduleVector3Jobs(
+                    buffers, tangentsIndex, tanAcc, (float3*)dest, handles, ref handleIndex, logger);
+            }
+        }
+
+        static unsafe bool ScheduleVector3Jobs(
+            BufferStore buffers,
+            int accessorIndex,
+            Accessor accessor,
+            float3* dest,
+            NativeArray<JobHandle> handles,
+            ref int handleIndex,
+            ICodeLogger logger
+            )
+        {
+            JobHandle? h = null;
+            if (accessor.BufferView.HasValue)
+            {
+                h = VertexBufferGeneratorBase.GetVector3Job(
+                    buffers,
+                    accessorIndex,
+                    accessor,
+                    dest,
+                    12,
+                    logger,
+                    accessor.Normalized,
+                    false
+                );
+                if (!h.HasValue)
                 {
-                    h = VertexBufferGeneratorBase.GetVector3Job(
-                        buffers,
-                        tangentsIndex,
-                        tanAcc,
-                        (float3*)dest,
-                        12,
-                        logger,
-                        tanAcc.Normalized,
-                        false // morph target tangents are deltas -> don't normalize
-                    );
-                    if (h.HasValue)
-                    {
-                        handles[handleIndex] = h.Value;
-                        handleIndex++;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
+                    return false;
                 }
-                if (tanAcc.IsSparse)
+                handles[handleIndex] = h.Value;
+                handleIndex++;
+            }
+            if (accessor.IsSparse)
+            {
+                if (!VertexBufferGeneratorBase.TryGetVector3SparseData(
+                        buffers, accessor, logger, out var indexData, out var valueData))
                 {
-                    buffers.GetAccessorSparseIndices(tanAcc.Sparse.Indices, out var indexData);
-                    buffers.GetAccessorSparseValues(tanAcc.Sparse.Values, out var valueData);
-                    var sparseJobHandle = VertexBufferGeneratorBase.GetVector3SparseJob(
-                        indexData,
-                        valueData,
-                        tanAcc.Sparse.Count,
-                        tanAcc.Sparse.Indices.ComponentType,
-                        tanAcc.ComponentType,
-                        (float3*)dest,
-                        12,
-                        dependsOn: ref h,
-                        tanAcc.Normalized
-                    );
-                    if (sparseJobHandle.HasValue)
-                    {
-                        handles[handleIndex] = sparseJobHandle.Value;
-                    }
-                    else
-                    {
-                        Profiler.EndSample();
-                        return false;
-                    }
+                    return false;
                 }
+                handles[handleIndex] = VertexBufferGeneratorBase.GetVector3SparseJob(
+                    indexData,
+                    valueData,
+                    accessor.Sparse.Count,
+                    accessor.Sparse.Indices.ComponentType,
+                    accessor.ComponentType,
+                    dest,
+                    12,
+                    dependsOn: ref h,
+                    accessor.Normalized
+                );
+                handleIndex++;
             }
 
             return true;
@@ -420,18 +355,21 @@ namespace Unity.Cloud.Gltfast
 
         public void Dispose()
         {
-            m_PositionsHandle.Free();
+            FreeAll();
+            GC.SuppressFinalize(this);
+        }
+
+        ~MorphTargetGenerator() => FreeAll();
+
+        void FreeAll()
+        {
+            m_PositionsPin.Release();
+            m_NormalsPin.Release();
+            m_TangentsPin.Release();
+
             m_Positions = null;
-            if (m_Normals != null)
-            {
-                m_NormalsHandle.Free();
-                m_Normals = null;
-            }
-            if (m_Tangents != null)
-            {
-                m_TangentsHandle.Free();
-                m_Tangents = null;
-            }
+            m_Normals = null;
+            m_Tangents = null;
         }
     }
 }

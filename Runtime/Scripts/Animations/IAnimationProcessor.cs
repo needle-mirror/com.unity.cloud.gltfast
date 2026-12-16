@@ -91,8 +91,15 @@ namespace Unity.Cloud.Gltfast.Animations
         );
 
         /// <summary>
-        /// Adds a morph target weight curve to an animation clip.
+        /// Adds morph target weight curves to an animation clip.
         /// </summary>
+        /// <remarks>
+        /// Each call covers one glTF animation channel, which animates either all morph targets of the node's
+        /// mesh (<paramref name="morphTargetIndices"/> is <see langword="null"/>) or a subset of them (e.g. a
+        /// <c>KHR_animation_pointer</c> channel targeting <c>/nodes/{n}/weights/{k}</c>). So a clip may call this
+        /// several times for the same node, each with its own times and interpolation. Morph targets no call
+        /// covers are not animated by the clip.
+        /// </remarks>
         /// <param name="clipIndex">glTF animation clip index.</param>
         /// <param name="targetNode">glTF index of the targeted node.</param>
         /// <param name="meshNumeration">Target mesh number. A glTF mesh is converted into one or more
@@ -103,9 +110,16 @@ namespace Unity.Cloud.Gltfast.Animations
         /// <param name="nodeHierarchyInfo">Can be used to query hierarchical information and
         /// build an animation path string.</param>
         /// <param name="times">Time values.</param>
-        /// <param name="values">Output morph target weight values.</param>
+        /// <param name="values">Output morph target weight values. Per key, one weight per animated morph
+        /// target, in the order of <paramref name="morphTargetIndices"/>. For
+        /// <see cref="Interpolation.CubicSpline"/>, per key all in-tangents, then all weights, then all
+        /// out-tangents.</param>
         /// <param name="interpolation">Interpolation type.</param>
-        /// <param name="morphTargetNames">Morph targets' names.</param>
+        /// <param name="morphTargetIndices">glTF indices of the animated morph targets, which equal the Unity
+        /// blend shape indices, or <see langword="null"/> when all morph targets of the mesh are animated, in
+        /// index order.</param>
+        /// <param name="blendShapeNames">Resolves a morph target index to the name of its blend shape on the
+        /// Unity mesh, for backends that bind by name. Never <see langword="null"/>.</param>
         void AddMorphTargetWeightCurves(
             int clipIndex,
             int targetNode,
@@ -115,7 +129,8 @@ namespace Unity.Cloud.Gltfast.Animations
             NativeArray<float>.ReadOnly times,
             NativeArray<float>.ReadOnly values,
             Interpolation interpolation,
-            IReadOnlyList<string> morphTargetNames = null
+            IReadOnlyList<int> morphTargetIndices,
+            IMorphTargetNameResolver blendShapeNames
         );
 
         /// <summary>

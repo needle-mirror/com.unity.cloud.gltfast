@@ -13,7 +13,9 @@ namespace Unity.Cloud.Gltfast
     /// <para>
     /// Buffer data comes with a lease: the import keeps its buffers alive for as long as at least
     /// one lease has not been disposed. Dispose it as soon as the data is no longer needed, so the
-    /// memory can be released.
+    /// memory can be released. A caller-owned <see cref="NativeArray{T}"/> passed to
+    /// <c>GltfImport.LoadAsync</c> is the exception: the lease reads from it without keeping it alive,
+    /// so it has to outlive every lease.
     /// </para>
     /// <para>
     /// Disposing the <see cref="GltfImport"/> releases the buffers regardless of outstanding
@@ -38,9 +40,9 @@ namespace Unity.Cloud.Gltfast
         /// <param name="bufferViewIndex">glTF buffer view index.</param>
         /// <param name="data">The buffer view's bytes, if the result is
         /// <see cref="BufferAccessStatus.Success"/>.</param>
-        /// <param name="byteStride">The effective byte stride, or null when the data is tightly
-        /// packed. For compressed buffer views this is the extension's stride, which can differ
-        /// from <see cref="Objects.BufferView.ByteStride"/>.</param>
+        /// <param name="byteStride">The byte stride as the glTF declares it, or null when it declares
+        /// none. It is not validated, so it can be <c>0</c> or less. Data without a positive stride is
+        /// tightly packed.</param>
         /// <returns>The outcome of the request.</returns>
         BufferAccessStatus GetBufferView(
             int bufferViewIndex,

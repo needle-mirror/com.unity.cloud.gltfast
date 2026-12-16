@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {

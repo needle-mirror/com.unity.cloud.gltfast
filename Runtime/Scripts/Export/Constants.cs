@@ -7,7 +7,7 @@ namespace Unity.Cloud.Gltfast.Export
 {
     static class Constants
     {
-        public const string version = "7.0.0-exp.1";
+        public const string version = "7.0.0-exp.2";
 
         internal const string mimeTypePNG = "image/png";
         internal const string mimeTypeJPG = "image/jpeg";

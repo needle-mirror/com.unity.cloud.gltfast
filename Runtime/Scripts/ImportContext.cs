@@ -12,11 +12,12 @@ namespace Unity.Cloud.Gltfast
     /// </summary>
     readonly struct ImportContext
     {
-        public ImportContext(IDownloadProvider downloadProvider, ICodeLogger logger, IDeferAgent deferAgent)
+        public ImportContext(IDownloadProvider downloadProvider, ICodeLogger logger, Deferrer deferrer)
         {
             DownloadProvider = downloadProvider;
             Logger = logger;
-            DeferAgent = deferAgent;
+            Deferrer = deferrer;
+            ExtensionContext = new DeferringSynchronizationContext(deferrer);
         }
 
         /// <summary>DownloadProvider used by this glTF import instance.</summary>
@@ -25,7 +26,12 @@ namespace Unity.Cloud.Gltfast
         /// <summary>Logger used by this glTF import instance.</summary>
         public ICodeLogger Logger { get; }
 
-        /// <summary>Defer agent used by this glTF import instance.</summary>
-        public IDeferAgent DeferAgent { get; }
+        /// <summary>Defers this glTF import instance's own main-thread work.</summary>
+        public Deferrer Deferrer { get; }
+
+        /// <summary>
+        /// Governs where continuations of add-on code resume. Invoke add-ons through <see cref="AddonInvocation"/>.
+        /// </summary>
+        public DeferringSynchronizationContext ExtensionContext { get; }
     }
 }

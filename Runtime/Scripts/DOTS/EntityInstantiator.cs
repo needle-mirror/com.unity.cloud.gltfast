@@ -26,7 +26,7 @@ namespace Unity.Cloud.Gltfast
     /// Generates an Entity hierarchy from a glTF scene.
     /// </summary>
     [MovedFrom(true, sourceNamespace: "GLTFast", sourceAssembly: "glTFast.dots")]
-    public class EntityInstantiator : IInstantiator
+    public class EntityInstantiator : IInstantiator<EntitySceneInstance>
     {
 
         const float k_Epsilon = .00001f;
@@ -53,11 +53,20 @@ namespace Unity.Cloud.Gltfast
 
         List<Entity> m_Entities;
 
+        Dictionary<RenderMeshArrayKey, RenderMeshArray> m_RenderMeshArrays;
+
+        ComponentType m_ReportedFeatures;
+
+        /// <summary>
+        /// Contains information about the latest instance of a glTF scene.
+        /// </summary>
+        public EntitySceneInstance SceneInstance { get; protected set; }
+
         /// <summary>
         /// Constructs an <see cref="EntityInstantiator"/>.
         /// </summary>
         /// <param name="gltf">glTF to instantiate from.</param>
-        /// <param name="parent">Generated entities will be children of this entity.</param>
+        /// <param name="parent">Generated entities will be descendants of this entity.</param>
         /// <param name="logger">Custom logger for reporting messages. Defaults to the shared <see cref="Unity.Cloud.Gltfast.Logging.ConsoleLogger.Instance"/> (writes to Unity's Console) when <c>null</c> is passed. Pass <see cref="Unity.Cloud.Gltfast.Logging.NullLogger.Instance"/> (or <c>new NullLogger()</c>) to suppress all output.</param>
         /// <param name="settings">Instantiation settings.</param>
         public EntityInstantiator(
@@ -80,8 +89,10 @@ namespace Unity.Cloud.Gltfast
         )
         {
             Profiler.BeginSample("BeginScene");
+            m_ReportedFeatures = ComponentType.None;
             m_Entities = new List<Entity>();
             m_Nodes = new Dictionary<uint, Entity>();
+            m_RenderMeshArrays = new Dictionary<RenderMeshArrayKey, RenderMeshArray>();
             m_NameFallback = new NodeNameFallback();
             m_EntityManager = World.DefaultGameObjectInjectionWorld.EntityManager;
             m_NodeArchetype = m_EntityManager.CreateArchetype(
@@ -100,6 +111,7 @@ namespace Unity.Cloud.Gltfast
                 || (m_Settings.SceneObjectCreation == SceneObjectCreation.WhenMultipleRootNodes
                     && nodeIndices is { Count: > 1 });
 
+            var sceneRoot = m_Parent;
             if (dedicatedSceneEntity)
             {
                 var sceneEntity = m_EntityManager.CreateEntity(m_Parent == Entity.Null ? m_SceneArchetype : m_NodeArchetype);
@@ -113,7 +125,9 @@ namespace Unity.Cloud.Gltfast
                     m_EntityManager.SetComponentData(sceneEntity, new Parent { Value = m_Parent });
                 }
                 m_Entities.Add(sceneEntity);
+                sceneRoot = sceneEntity;
             }
+            SceneInstance = new EntitySceneInstance(sceneRoot);
             Profiler.EndSample();
         }
 
@@ -121,12 +135,19 @@ namespace Unity.Cloud.Gltfast
         /// <inheritdoc />
         public void AddAnimation(AnimationClip[] animationClips)
         {
-            if ((m_Settings.Mask & ComponentType.Animation) != 0 && animationClips != null)
-            {
-                // TODO: Add animation support
-            }
+            if (animationClips is { Length: > 0 })
+                ReportUnsupported(ComponentType.Animation);
         }
 #endif // UNITY_ANIMATION
+
+        void ReportUnsupported(ComponentType componentType)
+        {
+            if ((m_Settings.Mask & componentType) == 0 || (m_ReportedFeatures & componentType) != 0)
+                return;
+
+            m_ReportedFeatures |= componentType;
+            m_Logger?.Warning(LogCode.InstantiationFeatureUnsupported, componentType.ToString());
+        }
 
         Entity CreateNodeInternal(
             Parent parent,
@@ -176,7 +197,10 @@ namespace Unity.Cloud.Gltfast
             string name
         )
         {
-            var parent = new Parent { Value = parentIndex.HasValue ? m_Nodes[parentIndex.Value] : m_Parent };
+            var parent = new Parent
+            {
+                Value = parentIndex.HasValue ? m_Nodes[parentIndex.Value] : SceneInstance.SceneRoot
+            };
             var node = CreateNodeInternal(parent, position, rotation, scale);
             m_Nodes[nodeIndex] = node;
             if (name == null)
@@ -242,14 +266,7 @@ namespace Unity.Cloud.Gltfast
             }
             Profiler.BeginSample("AddMesh");
 
-            var materials = new Material[meshResult.materialIndices.Length];
-            for (var index = 0; index < meshResult.materialIndices.Length; index++)
-            {
-                var materialIndex = meshResult.materialIndices[index];
-                var material = (materialIndex.HasValue ? m_Gltf.GetMaterial(materialIndex.Value) : null)
-                    ?? m_Gltf.GetDefaultMaterial();
-                materials[index] = material;
-            }
+            var materials = m_Gltf.GetSubMeshMaterials(meshResult);
 
             var filterSettings = RenderFilterSettings.Default;
             filterSettings.ShadowCastingMode = ShadowCastingMode.Off;
@@ -262,9 +279,9 @@ namespace Unity.Cloud.Gltfast
                 LightProbeUsage = LightProbeUsage.Off,
             };
 
-            var renderMeshArray = new RenderMeshArray(materials, new[] { meshResult.mesh });
+            var renderMeshArray = GetRenderMeshArray(meshResult.mesh, materials);
 
-            for (ushort index = 0; index < meshResult.materialIndices.Length; index++)
+            for (ushort index = 0; index < meshResult.primitiveIndices.Length; index++)
             {
                 Entity node;
                 if (meshNumeration == 0 && index == 0)
@@ -337,14 +354,10 @@ namespace Unity.Cloud.Gltfast
                 return;
             }
             Profiler.BeginSample("AddMeshInstanced");
-            var materials = new Material[meshResult.materialIndices.Length];
-            for (var index = 0; index < meshResult.materialIndices.Length; index++)
+            var materials = m_Gltf.GetSubMeshMaterials(meshResult);
+            foreach (var material in materials)
             {
-                var materialIndex = meshResult.materialIndices[index];
-                var material = (materialIndex.HasValue ? m_Gltf.GetMaterial(materialIndex.Value) : null)
-                    ?? m_Gltf.GetDefaultMaterial();
-                materials[index] = material;
-                materials[index].enableInstancing = true;
+                material.enableInstancing = true;
             }
 
             var filterSettings = RenderFilterSettings.Default;
@@ -382,7 +395,7 @@ namespace Unity.Cloud.Gltfast
             m_EntityManager.AddComponent<Parent>(prototype);
             m_EntityManager.SetComponentData(prototype, new Parent { Value = m_Nodes[nodeIndex] });
 
-            var renderMeshArray = new RenderMeshArray(materials, new[] { meshResult.mesh });
+            var renderMeshArray = GetRenderMeshArray(meshResult.mesh, materials);
             RenderMeshUtility.AddComponents(
                 prototype,
                 m_EntityManager,
@@ -391,7 +404,7 @@ namespace Unity.Cloud.Gltfast
                 MaterialMeshInfo.FromRenderMeshArrayIndices(0, 0)
             );
 
-            for (ushort index = 0; index < meshResult.materialIndices.Length; index++)
+            for (ushort index = 0; index < meshResult.primitiveIndices.Length; index++)
             {
                 for (var i = 0; i < instanceCount; i++)
                 {
@@ -427,11 +440,7 @@ namespace Unity.Cloud.Gltfast
         /// <inheritdoc />
         public void AddCamera(uint nodeIndex, uint cameraIndex)
         {
-            // if ((m_Settings.mask & ComponentType.Camera) == 0) {
-            //     return;
-            // }
-            // var camera = m_Gltf.GetSourceCamera(cameraIndex);
-            // TODO: Add camera support
+            ReportUnsupported(ComponentType.Camera);
         }
 
         /// <inheritdoc />
@@ -440,18 +449,25 @@ namespace Unity.Cloud.Gltfast
             uint lightIndex
         )
         {
-            // if ((m_Settings.mask & ComponentType.Light) == 0) {
-            //     return;
-            // }
-            // TODO: Add lights support
+            ReportUnsupported(ComponentType.Light);
         }
 
         /// <inheritdoc />
-        public virtual void EndScene(IReadOnlyList<uint> rootNodeIndices)
+        public virtual EntitySceneInstance EndScene(IReadOnlyList<uint> rootNodeIndices)
         {
             Profiler.BeginSample("EndScene");
 
             m_NameFallback?.Release();
+#if UNITY_6000_6_OR_NEWER
+            // Entities retains only the first of equal shared component values, so the host of a later equal
+            // one is never counted. A net-zero count change lets Entities Graphics destroy that host.
+            foreach (var renderMeshArray in m_RenderMeshArrays.Values)
+            {
+                renderMeshArray.Retain();
+                renderMeshArray.Release();
+            }
+#endif
+            m_RenderMeshArrays = null;
 
             if (m_Entities.Count > 0)
             {
@@ -466,6 +482,18 @@ namespace Unity.Cloud.Gltfast
             }
 
             Profiler.EndSample();
+            return SceneInstance;
+        }
+
+        RenderMeshArray GetRenderMeshArray(Mesh mesh, Material[] materials)
+        {
+            var key = new RenderMeshArrayKey(mesh, materials);
+            if (!m_RenderMeshArrays.TryGetValue(key, out var renderMeshArray))
+            {
+                renderMeshArray = new RenderMeshArray(materials, new[] { mesh });
+                m_RenderMeshArrays.Add(key, renderMeshArray);
+            }
+            return renderMeshArray;
         }
 
         static bool IsUniform(double3 scale)

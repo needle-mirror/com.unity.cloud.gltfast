@@ -6,6 +6,3 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Editor")]
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Editor.Tests")]
 [assembly: InternalsVisibleTo("Unity.Cloud.Gltfast.Tests")]
-
-// TODO: Remove once tests are transferred into package
-[assembly: InternalsVisibleTo("glTF-test-framework.Tests")]

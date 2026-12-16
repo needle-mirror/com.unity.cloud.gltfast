@@ -591,13 +591,17 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public byte* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int index)
         {
             var src = (float3*)(input + (index * inputByteStride));
-            result[index] = new float4(*src, 1f);
+            *(float4*)((byte*)result + index * outputByteStride) = new float4(*src, 1f);
         }
     }
 
@@ -612,13 +616,17 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public byte* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int index)
         {
             var src = input + (index * inputByteStride);
-            result[index] = new float4(
+            *(float4*)((byte*)result + index * outputByteStride) = new float4(
                 new float3(src[0], src[1], src[2]) / byte.MaxValue,
                 1f
             );
@@ -636,13 +644,17 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public ushort* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int index)
         {
             var src = (ushort*)(((byte*)input) + (index * inputByteStride));
-            result[index] = new float4(
+            *(float4*)((byte*)result + index * outputByteStride) = new float4(
                 new float3(src[0], src[1], src[2]) / ushort.MaxValue,
                 1f
             );
@@ -660,22 +672,27 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public ushort* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int startIndex, int count)
         {
             var src = (ushort*)((byte*)input + startIndex * inputByteStride);
-            var endIndex = startIndex + count;
-            for (var index = startIndex; index < endIndex; index++)
+            var dst = (float4*)((byte*)result + startIndex * outputByteStride);
+            for (var index = 0; index < count; index++)
             {
-                result[index] = new float4(
+                *dst = new float4(
                     src[0] / (float)ushort.MaxValue,
                     src[1] / (float)ushort.MaxValue,
                     src[2] / (float)ushort.MaxValue,
                     src[3] / (float)ushort.MaxValue
                 );
                 src = (ushort*)((byte*)src + inputByteStride);
+                dst = (float4*)((byte*)dst + outputByteStride);
             }
         }
     }
@@ -691,17 +708,22 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public byte* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int startIndex, int count)
         {
             var src = (float4*)(input + startIndex * inputByteStride);
-            var endIndex = startIndex + count;
-            for (var index = startIndex; index < endIndex; index++)
+            var dst = (float4*)((byte*)result + startIndex * outputByteStride);
+            for (var index = 0; index < count; index++)
             {
-                result[index] = *src;
+                *dst = *src;
                 src = (float4*)((byte*)src + inputByteStride);
+                dst = (float4*)((byte*)dst + outputByteStride);
             }
         }
     }
@@ -717,13 +739,17 @@ namespace Unity.Cloud.Gltfast.Jobs
         [NativeDisableUnsafePtrRestriction]
         public byte* input;
 
-        [WriteOnly]
-        public NativeArray<float4> result;
+        [ReadOnly]
+        public int outputByteStride;
+
+        [ReadOnly]
+        [NativeDisableUnsafePtrRestriction]
+        public float4* result;
 
         public void Execute(int index)
         {
             var src = input + (index * inputByteStride);
-            result[index] = new float4(
+            *(float4*)((byte*)result + index * outputByteStride) = new float4(
                 src[0] / (float)byte.MaxValue,
                 src[1] / (float)byte.MaxValue,
                 src[2] / (float)byte.MaxValue,
@@ -955,8 +981,7 @@ namespace Unity.Cloud.Gltfast.Jobs
             for (var index = 0; index < count; index++)
             {
                 var tmp = *off;
-                tmp.z *= -1;
-                *resultV = tmp;
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -tmp.w);
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off = (float4*)((byte*)off + inputByteStride);
@@ -1095,10 +1120,8 @@ namespace Unity.Cloud.Gltfast.Jobs
 
             for (var index = 0; index < count; index++)
             {
-                var tmp = new float4(off[0], off[1], off[2], off[3]) / short.MaxValue;
-                var tmp2 = max(tmp, -1f);
-                tmp2.z *= -1;
-                *resultV = normalize(tmp2);
+                var tmp = normalize(max(new float3(off[0], off[1], off[2]) / short.MaxValue, -1f));
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -sign((float)off[3]));
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off = (short*)((byte*)off + inputByteStride);
@@ -1131,10 +1154,8 @@ namespace Unity.Cloud.Gltfast.Jobs
 
             for (var index = 0; index < count; index++)
             {
-                var tmp = new float4(off[0], off[1], off[2], off[3]) / 127f;
-                var tmp2 = max(tmp, -1f);
-                tmp2.z *= -1;
-                *resultV = normalize(tmp2);
+                var tmp = normalize(max(new float3(off[0], off[1], off[2]) / 127f, -1f));
+                *resultV = new float4(-tmp.x, tmp.y, tmp.z, -sign((float)off[3]));
 
                 resultV = (float4*)((byte*)resultV + outputByteStride);
                 off += inputByteStride;
@@ -1527,20 +1548,9 @@ namespace Unity.Cloud.Gltfast.Jobs
                 }
             }
 
-            // Calculate the sum of weights
-            var weightSum = 0f;
-            for (var i = 0; i < skinWeights; i++)
-            {
-                weightSum += v.weights[i];
-            }
-            if (abs(weightSum - 1.0f) > 2e-7f && weightSum > 0)
+            if (v.TryNormalize(skinWeights))
             {
                 sortedAndNormalized = false;
-                // Re-normalize the weight sum
-                for (var i = 0; i < skinWeights; i++)
-                {
-                    v.weights[i] /= weightSum;
-                }
             }
 
             if (!sortedAndNormalized)
@@ -1556,28 +1566,22 @@ namespace Unity.Cloud.Gltfast.Jobs
         }
     }
 
-#if GLTFAST_SAFE
     [BurstCompile]
-    struct RenormalizeBoneWeightsJob : IJobParallelFor {
+    struct RenormalizeBoneWeightsJob : IJobParallelFor
+    {
 
         public NativeArray<VBones> bones;
 
-        public unsafe void Execute(int index) {
+        public unsafe void Execute(int index)
+        {
             var v = bones[index];
 
-            // Calculate the sum of weights
-            var weightSum = v.weights[0] + v.weights[1] + v.weights[2] + v.weights[3];
-            if (abs(weightSum - 1.0f) > 2e-7f && weightSum > 0) {
-                // Re-normalize the weight sum
-                for (var i = 0; i < 4; i++) {
-                    v.weights[i] /= weightSum;
-                }
+            if (v.TryNormalize(4))
+            {
+                bones[index] = v;
             }
-
-            bones[index] = v;
         }
     }
-#endif
 
     [BurstCompile]
     struct ConvertMatricesJob : IJobParallelFor

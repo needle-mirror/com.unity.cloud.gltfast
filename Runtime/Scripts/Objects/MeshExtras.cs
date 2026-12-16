@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
+using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using UnityEngine.Scripting.APIUpdating;
 
 namespace Unity.Cloud.Gltfast.Objects
@@ -30,5 +36,9 @@ namespace Unity.Cloud.Gltfast.Objects
                 m_TargetNames = value;
             }
         }
+
+        /// <inheritdoc/>
+        internal override void WriteTo(Utf8JsonWriter writer, JsonSerializerOptions options)
+            => MeshExtrasConverter.Shared.Write(writer, this, options);
     }
 }

@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Unity.Cloud.Gltfast.Logging;
 using Unity.Collections;
-using UnityEditor;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Profiling;
@@ -37,8 +36,9 @@ namespace Unity.Cloud.Gltfast
 
             if (download.Success)
             {
-                while (context.DeferAgent.ShouldDefer())
-                    await Task.Yield();
+                await context.Deferrer.YieldAsync(cancellationToken);
+                if (cancellationToken.IsCancellationRequested)
+                    return ImageResult.Null;
                 Profiler.BeginSample("ITextureDownload.Texture");
                 var texture = download.Texture;
                 Profiler.EndSample();
@@ -58,12 +58,9 @@ namespace Unity.Cloud.Gltfast
             CancellationToken cancellationToken
         )
         {
-            while (context.DeferAgent.ShouldDefer())
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    return ImageResult.Null;
-                await Task.Yield();
-            }
+            await context.Deferrer.YieldAsync(cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return ImageResult.Null;
 
             Profiler.BeginSample("ImageConversionLoadContext.LoadTexture2D");
             // TODO: Investigate alternative: native texture creation in worker thread
@@ -72,7 +69,11 @@ namespace Unity.Cloud.Gltfast
                 settings.GenerateMipMaps,
                 settings.AnisotropicFilterLevel
                 );
+#if !UNITY_6000_0 || UNITY_IMAGECONVERSION_SPAN
             texture.LoadImage(data.AsReadOnlySpan(), !readable);
+#else
+            texture.LoadImage(data.ToArray(), !readable);
+#endif
             Profiler.EndSample();
             return new ImageResult(texture);
         }
@@ -113,27 +114,17 @@ namespace Unity.Cloud.Gltfast
             )
         {
 
-#if UNITY_EDITOR
-            if (IsEditorImport)
+            if (DesignTimeImport.Active)
             {
                 // Use the original texture at Editor (asset database) import
                 return false;
             }
-#endif
 #if UNITY_WEBREQUEST_TEXTURE
             return forceSampleLinear || generateMipMaps;
 #else
             return true;
 #endif
         }
-
-#if UNITY_EDITOR
-        /// <summary>
-        /// Returns true if this import is for an asset, in contrast to
-        /// runtime loading.
-        /// </summary>
-        static bool IsEditorImport => !EditorApplication.isPlaying;
-#endif // UNITY_EDITOR
     }
 }
 

@@ -38,6 +38,17 @@ namespace Unity.Cloud.Gltfast.Addons
         /// <summary>
         /// Releases previously allocated resources.
         /// </summary>
-        public abstract void Dispose();
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Releases previously allocated resources, and does nothing when they are already released.
+        /// </summary>
+        /// <param name="disposing">False when called from a finalizer, where no other managed object
+        /// may be touched.</param>
+        protected abstract void Dispose(bool disposing);
     }
 }

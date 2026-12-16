@@ -142,9 +142,18 @@ half DetailMask(float2 uv)
     return tex2D (_DetailMask, uv).a;
 }
 
+half3 ColorFactor(half3 linearColor)
+{
+#ifdef UNITY_COLORSPACE_GAMMA
+    return LinearToGammaSpace(linearColor);
+#else
+    return linearColor;
+#endif
+}
+
 half3 Albedo(float2 texcoords)
 {
-    half3 albedo = baseColorFactor.rgb * tex2D (baseColorTexture, texcoords).rgb;
+    half3 albedo = ColorFactor(baseColorFactor.rgb) * tex2D (baseColorTexture, texcoords).rgb;
     return albedo;
 }
 
@@ -175,10 +184,10 @@ half4 SpecularGloss(float2 uv)
     half4 sg;
 #ifdef _SPECGLOSSMAP
     sg = tex2D(specularGlossinessTexture, uv);
-    sg.rgb = sg.rgb * specularFactor.rgb;
+    sg.rgb = sg.rgb * ColorFactor(specularFactor.rgb);
     sg.a *= glossinessFactor;
 #else
-    sg.rgb = specularFactor.rgb;
+    sg.rgb = ColorFactor(specularFactor.rgb);
     sg.a = glossinessFactor;
 #endif
     return sg;
@@ -221,13 +230,9 @@ half3 Emission(float2 uv)
 #ifndef _EMISSION
     return 0;
 #else
-#ifdef UNITY_COLORSPACE_GAMMA
     // Once we support the KHR_materials_emissive_strength, the emissiveFactor values might exceed 1.0
     // and then this calculation in gamma space will not be correct anymore.
-    return tex2D(emissiveTexture, uv).rgb * LinearToGammaSpace(emissiveFactor.rgb);
-#else
-    return tex2D(emissiveTexture, uv).rgb * emissiveFactor.rgb;
-#endif
+    return tex2D(emissiveTexture, uv).rgb * ColorFactor(emissiveFactor.rgb);
 #endif
 }
 

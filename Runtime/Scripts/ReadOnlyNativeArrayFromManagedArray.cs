@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Runtime.InteropServices;
-using Unity.Collections.LowLevel.Unsafe;
 
 namespace Unity.Cloud.Gltfast
 {
@@ -15,31 +13,26 @@ namespace Unity.Cloud.Gltfast
     {
         public ReadOnlyNativeArray<T> Array { get; }
 
-        GCHandle m_BufferHandle;
-        bool m_Pinned;
-
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-        AtomicSafetyHandle m_Safety;
-#endif
+        PinnedManagedArray m_Pin;
 
         public unsafe ReadOnlyNativeArrayFromManagedArray(T[] original)
         {
             if (original == null)
                 throw new ArgumentNullException(nameof(original));
 
-            m_BufferHandle = GCHandle.Alloc(original, GCHandleType.Pinned);
+            m_Pin.Pin(original);
             fixed (void* bufferAddress = &original[0])
             {
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
-                m_Safety = AtomicSafetyHandle.Create();
-                Array = new ReadOnlyNativeArray<T>(bufferAddress, original.Length, ref m_Safety);
+                var safety = m_Pin.CreateSafetyHandle();
+                Array = new ReadOnlyNativeArray<T>(bufferAddress, original.Length, ref safety);
 #else
                 Array = new ReadOnlyNativeArray<T>(bufferAddress, original.Length);
 #endif
             }
-
-            m_Pinned = true;
         }
+
+        internal bool IsBufferHandleAllocated => m_Pin.IsAllocated;
 
         /// <summary>
         /// Releases the pin on the managed array and invalidates every
@@ -47,16 +40,18 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         public void Dispose()
         {
-            if (!m_Pinned)
-            {
-                return;
-            }
-            m_Pinned = false;
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-            AtomicSafetyHandle.CheckDeallocateAndThrow(m_Safety);
-            AtomicSafetyHandle.Release(m_Safety);
-#endif
-            m_BufferHandle.Free();
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        ~ReadOnlyNativeArrayFromManagedArray() => Dispose(false);
+
+        void Dispose(bool disposing)
+        {
+            if (disposing)
+                m_Pin.ReleaseSafetyHandle();
+
+            m_Pin.Release();
         }
     }
 }

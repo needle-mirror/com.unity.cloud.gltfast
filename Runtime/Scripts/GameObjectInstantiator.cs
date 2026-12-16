@@ -31,7 +31,7 @@ namespace Unity.Cloud.Gltfast
     /// Generates a GameObject hierarchy from a glTF scene
     /// </summary>
     [MovedFrom(true, sourceNamespace: "GLTFast", sourceAssembly: "glTFast")]
-    public class GameObjectInstantiator : IInstantiator
+    public class GameObjectInstantiator : IInstantiator<GameObjectSceneInstance>
     {
         // Developers might want to customize this class by deriving from it.
         // Hence some members need to stay protected (not private)
@@ -67,6 +67,8 @@ namespace Unity.Cloud.Gltfast
         NodeNameFallback m_NameFallback;
 
         List<IMaterialsVariantsSlotInstance> m_InstanceSlots;
+
+        Bounds? m_SceneBounds;
 
         /// <summary>
         /// Transform representing the scene.
@@ -112,6 +114,7 @@ namespace Unity.Cloud.Gltfast
             m_Nodes = new Dictionary<uint, GameObject>();
             m_NameFallback = new NodeNameFallback();
             SceneInstance = new GameObjectSceneInstance();
+            m_SceneBounds = null;
 
             GameObject sceneGameObject;
             if (m_Settings.SceneObjectCreation == SceneObjectCreation.Never
@@ -303,16 +306,9 @@ namespace Unity.Cloud.Gltfast
                 renderer = smr;
             }
 
-            var materials = new Material[meshResult.materialIndices.Length];
-            for (var index = 0; index < materials.Length; index++)
-            {
-                var materialIndex = meshResult.materialIndices[index];
-                var material = (materialIndex.HasValue ? m_Gltf.GetMaterial(materialIndex.Value) : null)
-                    ?? m_Gltf.GetDefaultMaterial();
-                materials[index] = material;
-            }
+            renderer.sharedMaterials = m_Gltf.GetSubMeshMaterials(meshResult);
 
-            renderer.sharedMaterials = materials;
+            EncapsulateMeshBounds(meshResult.mesh.bounds, m_Parent.worldToLocalMatrix * meshGo.transform.localToWorldMatrix);
 
             var slots = m_Gltf.GetMaterialsVariantsSlots(meshResult.meshIndex, meshNumeration);
             if (slots != null && slots.Length > 0)
@@ -365,14 +361,10 @@ namespace Unity.Cloud.Gltfast
                 return;
             }
 
-            var materials = new Material[meshResult.materialIndices.Length];
-            for (var index = 0; index < materials.Length; index++)
+            var materials = m_Gltf.GetSubMeshMaterials(meshResult);
+            foreach (var material in materials)
             {
-                var materialIndex = meshResult.materialIndices[index];
-                var material = (materialIndex.HasValue ? m_Gltf.GetMaterial(materialIndex.Value) : null)
-                    ?? m_Gltf.GetDefaultMaterial();
                 material.enableInstancing = true;
-                materials[index] = material;
             }
 
             var slots = m_Gltf.GetMaterialsVariantsSlots(meshResult.meshIndex, meshNumeration);
@@ -380,6 +372,8 @@ namespace Unity.Cloud.Gltfast
             var renderers = hasMaterialsVariants
                 ? new Renderer[instanceCount]
                 : null;
+
+            var parentWorldToLocal = m_Parent.worldToLocalMatrix;
 
             for (var i = 0; i < instanceCount; i++)
             {
@@ -396,6 +390,8 @@ namespace Unity.Cloud.Gltfast
                 Renderer renderer = meshGo.AddComponent<MeshRenderer>();
                 renderer.sharedMaterials = materials;
 
+                EncapsulateMeshBounds(meshResult.mesh.bounds, parentWorldToLocal * t.localToWorldMatrix);
+
                 if (hasMaterialsVariants)
                 {
                     renderers[i] = renderer;
@@ -408,6 +404,28 @@ namespace Unity.Cloud.Gltfast
                 var instanceSlot = new MultiMaterialsVariantsSlotInstances(renderers, slots);
                 m_InstanceSlots.Add(instanceSlot);
             }
+        }
+
+        void EncapsulateMeshBounds(Bounds meshBounds, Matrix4x4 meshToParent)
+        {
+            var bounds = TransformBounds(meshBounds, meshToParent);
+            if (m_SceneBounds.HasValue)
+            {
+                bounds.Encapsulate(m_SceneBounds.Value);
+            }
+            m_SceneBounds = bounds;
+        }
+
+        static Bounds TransformBounds(Bounds bounds, Matrix4x4 matrix)
+        {
+            var extents = bounds.extents;
+            Vector3 transformedExtents;
+            transformedExtents.x = math.abs(matrix.m00) * extents.x + math.abs(matrix.m01) * extents.y + math.abs(matrix.m02) * extents.z;
+            transformedExtents.y = math.abs(matrix.m10) * extents.x + math.abs(matrix.m11) * extents.y + math.abs(matrix.m12) * extents.z;
+            transformedExtents.z = math.abs(matrix.m20) * extents.x + math.abs(matrix.m21) * extents.y + math.abs(matrix.m22) * extents.z;
+            bounds.center = matrix.MultiplyPoint3x4(bounds.center);
+            bounds.extents = transformedExtents;
+            return bounds;
         }
 
         /// <inheritdoc />
@@ -592,7 +610,7 @@ namespace Unity.Cloud.Gltfast
         }
 
         /// <inheritdoc />
-        public virtual void EndScene(IReadOnlyList<uint> rootNodeIndices)
+        public virtual GameObjectSceneInstance EndScene(IReadOnlyList<uint> rootNodeIndices)
         {
             Profiler.BeginSample("EndScene");
 
@@ -612,9 +630,15 @@ namespace Unity.Cloud.Gltfast
                 }
             }
 
+            if (m_SceneBounds.HasValue)
+            {
+                SceneInstance.SetBounds(m_SceneBounds.Value);
+            }
+
             EndSceneCompleted?.Invoke();
 
             Profiler.EndSample();
+            return SceneInstance;
         }
 
         /// <summary>

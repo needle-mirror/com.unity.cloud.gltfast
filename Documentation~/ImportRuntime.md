@@ -48,7 +48,7 @@ Both the loading and instantiation methods return a boolean value indicating if 
 ### Example: Load from NativeArray
 
 > [!IMPORTANT]
-> The buffer you pass to [LoadAsync][GltfImportLoad] is not copied. It has to stay allocated and unmodified until the returned `Task` completed, because glTFast reads from it throughout loading, potentially from worker threads. When loading from a [NativeArray&lt;byte&gt;.ReadOnly][NativeArrayReadOnly], you keep ownership of the underlying [NativeArray&lt;byte&gt;][NativeArray] and thus have to dispose of it *after* awaiting.
+> The buffer you pass to [LoadAsync][GltfImportLoad] is not copied. It has to stay allocated and unmodified until the returned `Task` completed, because glTFast reads from it throughout loading, potentially from worker threads. When loading from a [NativeArray&lt;byte&gt;.ReadOnly][NativeArrayReadOnly], you keep ownership of the underlying [NativeArray&lt;byte&gt;][NativeArray] and thus have to dispose of it *after* awaiting. A [lease](#reading-buffer-data) on the glTF asset's buffer data reads from the same memory, so the array also has to outlive every lease.
 
 [!code-cs [load-gltf-from-native-array](../Runtime/DocExamples/LoadGltfFromMemory.cs#LoadGltfFromNativeArray)]
 
@@ -75,6 +75,28 @@ All [`GltfImport.LoadAsync`][GltfImportLoad] overloads accept an optional instan
 
 [!code-cs [import-settings](../Runtime/DocExamples/LoadGltfFromMemory.cs#ImportSettings)]
 
+#### Readable Mesh Data
+
+Imported meshes stay readable ([`Mesh.isReadable`](https://docs.unity3d.com/ScriptReference/Mesh-isReadable.html)) by default, so they can be used as physics colliders or read back on the CPU.
+
+[ImportSettings.MeshDataHandling](xref:Unity.Cloud.Gltfast.ImportSettings.MeshDataHandling) controls when mesh data is uploaded to the GPU and whether its CPU copy is kept:
+
+| Value | Upload | Readable afterwards |
+| - | - | - |
+| `UploadOnFirstUse` (default) | on first use | yes |
+| `UploadImmediately` | as soon as the mesh was created | yes |
+| `UploadImmediatelyAndRelease` | as soon as the mesh was created | no |
+
+`UploadImmediatelyAndRelease` frees the CPU copy (see [`markNoLongerReadable`](https://docs.unity3d.com/ScriptReference/Mesh.UploadMeshData.html)), which lowers memory use but makes the mesh unusable as a physics collider or for CPU read-back.
+
+In the Editor outside Play Mode the setting is ignored and mesh data is always kept readable, since releasing the CPU copy would leave a serialized mesh without its vertex data. That covers asset imports and editor tooling alike; the setting takes effect in Play Mode and in players.
+
+#### Bone Weights
+
+Arbitrary (and potentially broken) input data is a challenge to software's robustness and safety. Correcting it costs performance, so it is opt-in.
+
+Set [ImportSettings.NormalizeBoneWeights](xref:Unity.Cloud.Gltfast.ImportSettings.NormalizeBoneWeights) to re-normalize imported bone weights whose sum deviates from one. Enable it if you are not in control over what content your application may end up loading and you cannot test up front.
+
 ### Custom Post-Loading Behavior
 
 The async `LoadAsync` method can be awaited and followed up by custom behavior.
@@ -85,7 +107,7 @@ The async `LoadAsync` method can be awaited and followed up by custom behavior.
 
 [`IGltfBufferData`][IGltfBufferData] provides read access to a glTF asset's buffer view and accessor data, for example to run your own analysis or feed a Burst job.
 
-Buffer data comes with a lease: the import keeps its buffers alive until every lease is disposed. Buffer data only exists while an import is running, so the entry point is the [`IBufferDataConsumer`][IBufferDataConsumer] add-on hook, which is called once every buffer is loaded and before the import converts that data into Unity resources.
+Buffer data comes with a lease: the import keeps its buffers alive until every lease is disposed. A [NativeArray&lt;byte&gt;][NativeArray] you passed to [LoadAsync][GltfImportLoad] is the exception: the lease reads from it without keeping it alive, so it has to outlive every lease (see [Load from NativeArray](#example-load-from-nativearray)). Buffer data only exists while an import is running, so the entry point is the [`IBufferDataConsumer`][IBufferDataConsumer] add-on hook, which is called once every buffer is loaded and before the import converts that data into Unity resources.
 
 [!code-cs [buffer-data-addon](../Runtime/DocExamples/BufferDataAccess.cs#PositionSumAddon)]
 
@@ -109,22 +131,85 @@ Add-ons implementing the hook are invoked in unspecified order and potentially c
 [Root]: xref:Unity.Cloud.Gltfast.Objects.Root
 [Accessor]: xref:Unity.Cloud.Gltfast.Objects.Accessor
 
+### Omitting or Generating Meshes
+
+An add-on that represents mesh primitives by means of its own, for example a glTF extension that is rendered by something other than a mesh, implements [`IMeshGenerator`][IMeshGenerator]. The import calls its [`GetMeshPrimitiveHandling`][GetMeshPrimitiveHandling] once per mesh primitive, on the main thread, after every [`IBufferDataConsumer`][IBufferDataConsumer] has run, and the add-on answers with a [`MeshPrimitiveHandling`][MeshPrimitiveHandling]:
+
+| Handling | What the import does |
+| - | - |
+| `Default` | Asks the next add-on, and finally imports the mesh primitive as usual. |
+| `Omit` | Builds and instantiates nothing for it: no Unity mesh, renderer or material. |
+| `Generate` | Has the add-on create the Unity mesh, in [`GenerateMeshAsync`][GenerateMeshAsync]. |
+
+Add-ons are asked in the order they were added, and the first one that answers other than `Default` decides. While the *Draco for Unity* package is installed, glTFast's own Draco add-on is asked first and generates every Draco-compressed mesh primitive. The import does not load the accessors of a mesh primitive an add-on omits or generates, except a generated mesh primitive's morph target accessors, and never puts mesh primitives with different handling, or handled by different add-ons, into the same Unity mesh.
+
+An omitted mesh primitive appears in a scene instance only through the add-on. Subscribe to the instantiator's events in `Inject(IInstantiator)`, for example [`GameObjectInstantiator.NodeCreated`][NodeCreated]. `Inject(IInstantiator)` is called once per instantiated scene, so unsubscribe when the scene ends, for example on [`GameObjectInstantiator.EndSceneCompleted`][EndSceneCompleted]:
+
+[!code-cs [points-marker-addon](../Runtime/DocExamples/PointsMarkerAddon.cs#PointsMarkerAddon)]
+
+An add-on that omits mesh primitives must handle or report every instantiator it receives in `Inject(IInstantiator)`. An instantiator it does not handle, such as `EntityInstantiator` for an add-on written for GameObjects, shows nothing for an omitted mesh primitive, and the user is left without a hint. Instancing, skins and morph targets on an omitted mesh primitive's node are the add-on's to apply or to report as well.
+
+An add-on that answers `Generate` implements `GenerateMeshAsync`. The import groups the generated mesh primitives of one mesh into sets by their vertex attributes, and calls it once per set, even for a set whose mesh primitives refer to the same accessors as a set of another mesh. It does so on the main thread while it prepares, before it awaits any of the returned tasks. Work before the method's first `await` runs on the main thread, so start long work on a job or thread there. The Unity mesh of the [`GeneratedMesh`][GeneratedMesh] it returns has one sub-mesh per mesh primitive, in the order of the primitive indices passed, and is instantiated like any other mesh, materials included. Once returned, it belongs to the import. Until then, and when the task fails or is cancelled, whatever the add-on created is its own to release. The import awaits every task it started before it disposes the add-on, even after it was disposed or failed, so a task that never completes keeps the load from ending. To share one Unity mesh between sets, for example between glTF meshes that refer to the same data, return the same task for each of them; the import keeps and destroys the mesh once. The shared mesh is built for the set the task was first returned for, with that set's sub-meshes and morph targets, so share a task only between sets that mesh suits. The import applies the mesh primitives' morph targets to a generated mesh when its [`AcceptsMorphTargets`][AcceptsMorphTargets] is `true` and the mesh has as many vertices as their `POSITION` accessors together. When it is `true` and a morph target cannot be read, the import destroys the mesh and fails. Otherwise it adds none, and logs a warning when it drops them. Answer `false` for a mesh whose vertices may be reordered, added or removed, since morph targets applied to it would deform it wrongly.
+
+An exception the method throws, or one from a task whose mesh the import still needs, ends the load with that exception. An exception from any other task is discarded. A `null` task, or a task whose mesh is `null`, fails the import. The import logs an error for a `null` task but none for a `null` mesh, so the add-on reports why through the import's [`ICodeLogger`][ICodeLogger].
+
+[IMeshGenerator]: xref:Unity.Cloud.Gltfast.Addons.IMeshGenerator
+[GetMeshPrimitiveHandling]: xref:Unity.Cloud.Gltfast.Addons.IMeshGenerator.GetMeshPrimitiveHandling*
+[MeshPrimitiveHandling]: xref:Unity.Cloud.Gltfast.Addons.MeshPrimitiveHandling
+[GenerateMeshAsync]: xref:Unity.Cloud.Gltfast.Addons.IMeshGenerator.GenerateMeshAsync*
+[GeneratedMesh]: xref:Unity.Cloud.Gltfast.Addons.GeneratedMesh
+[AcceptsMorphTargets]: xref:Unity.Cloud.Gltfast.Addons.GeneratedMesh.AcceptsMorphTargets
+[NodeCreated]: xref:Unity.Cloud.Gltfast.GameObjectInstantiator.NodeCreated
+[EndSceneCompleted]: xref:Unity.Cloud.Gltfast.GameObjectInstantiator.EndSceneCompleted
+
+### Loading Images
+
+An import add-on that creates Unity textures from image data by means of its own, for example to decode an image format glTFast does not support or to pick a GPU format of its choice, implements [`ITextureImageLoader`][ITextureImageLoader]. The import calls its [`LoadImageAsync`][LoadImageAsync] once per image load, passing an [`ImageLoadSettings`][ImageLoadSettings] that says how to create the texture.
+
+Its [`Channels`][Channels], a [`TextureChannels`][TextureChannels] mask, holds the channels of the image that the glTF asset's materials read, as the glTF specification defines for each material texture slot:
+
+| Channels | Material texture slots |
+| - | - |
+| `Rgb`, plus `Alpha` unless the material's alpha mode is `OPAQUE` | base color, `KHR_materials_pbrSpecularGlossiness` diffuse |
+| `Green` and `Blue` | metallic-roughness |
+| `Rgb` | normal, emissive, `KHR_materials_clearcoat` normal, `KHR_materials_sheen` color, `KHR_materials_specular` color |
+| `Red` | occlusion, `KHR_materials_transmission`, `KHR_materials_clearcoat` |
+| `Rgba` | `KHR_materials_pbrSpecularGlossiness` specular-glossiness |
+| `Green` | `KHR_materials_clearcoat` roughness |
+| `Alpha` | `KHR_materials_sheen` roughness, `KHR_materials_specular` |
+
+An alpha mode glTFast does not know counts as not `OPAQUE`. When glTFast cannot tell which channels are read, it passes `Rgba`: for a texture no material uses, and for a texture a material uses through a glTF extension glTFast does not support. It never passes `None`.
+
+Several textures may share one image load, when they refer to the same image, with the same or with different samplers. That load's mask is the union of the masks of all of them.
+
+The storage format is the loader's choice. For example, metallic-roughness reads green and blue, so a loader picks a three-channel format, or a two-channel format together with a shader of its own that reads the channels from where it stored them.
+
+[ITextureImageLoader]: xref:Unity.Cloud.Gltfast.ITextureImageLoader
+[LoadImageAsync]: xref:Unity.Cloud.Gltfast.ITextureImageLoader.LoadImageAsync*
+[ImageLoadSettings]: xref:Unity.Cloud.Gltfast.ImageLoadSettings
+[Channels]: xref:Unity.Cloud.Gltfast.ImageLoadSettings.Channels
+[TextureChannels]: xref:Unity.Cloud.Gltfast.TextureChannels
+
 ### Instantiation
 
 Creating actual GameObjects (or Entities) from the imported data (nodes, meshes, materials) is called instantiation.
 
-You can customize it by providing an implementation of [`IInstantiator`][IInstantiator] (see [source][IInstantiator] and the reference implementation [`GameObjectInstantiator`][GameObjectInstantiator] for details).
+You can customize it by providing an implementation of [`IInstantiator<TScene>`][IInstantiatorGeneric] (see [source][IInstantiatorGeneric] and the reference implementation [`GameObjectInstantiator`][GameObjectInstantiator] for details).
 
 Inject your custom instantiation like so
 
 ```csharp
-public class YourCustomInstantiator : Unity.Cloud.Gltfast.IInstantiator {
+public class YourSceneInstance : Unity.Cloud.Gltfast.ISceneInstance {
+  // Your data here
+}
+
+public class YourCustomInstantiator : Unity.Cloud.Gltfast.IInstantiator<YourSceneInstance> {
   // Your code here
 }
 …
 
   // In your custom post-loading script, use it like this
-  bool success = await gltfAsset.InstantiateMainSceneAsync( new YourCustomInstantiator() );
+  YourSceneInstance scene = await gltfAsset.InstantiateMainSceneAsync( new YourCustomInstantiator() );
 ```
 
 #### GameObjectInstantiator Setup
@@ -172,9 +257,11 @@ After a glTF scene was instanced, you can access selected components for further
 - Cameras
 - Lights
 
-[`GameObjectInstantiator`][GameObjectInstantiator] provides a [`SceneInstance`][GameObjectSceneInstance] for that purpose. Here's some code that demonstrates how to access it
+[`GameObjectInstantiator`][GameObjectInstantiator] provides a [`GameObjectSceneInstance`][GameObjectSceneInstance] for that purpose. Here's some code that demonstrates how to access it
 
 [!code-cs [SceneInstanceAccess](../Runtime/DocExamples/LoadGltfFromMemory.cs#SceneInstanceAccess)]
+
+`InstantiateMainSceneAsync`/`InstantiateSceneAsync` return that [`GameObjectSceneInstance`][GameObjectSceneInstance] directly (`null` if nothing was instantiated), so the `Transform`-parented overloads give you one without constructing an instantiator yourself.
 
 ### Logging
 
@@ -203,31 +290,33 @@ When loading glTFs, *Unity glTFast* let's you optimize towards one of two diamet
 - A stable frame rate
 - Fastest loading time
 
-By default each [GltfAsset] instance tries not to block the main thread for longer than a certain time budget and defer the remaining loading process to the next frame / game loop iteration.
+By default, glTFast spends at most half the target frame time per frame on main-thread work and defers the rest to later frames. All imports, instantiations and exports share this one [FrameBudget] per frame, so loading many glTF files at once does not block the game loop for longer than loading a single one.
 
-If you load many glTF files at once, by default they won't be aware of each other and collectively might block the main game loop for too long.
+Tune the budget for the whole application through [FrameBudget.Default]. It takes effect immediately, including for operations already running, so you can switch it at runtime, for example while a loading screen is shown:
 
-You can solve this by using a common "defer agent". It decides if work should continue right now or at the next game loop iteration. *Unity glTFast* comes with two defer agents
+```csharp
+// Fastest loading, while a loading screen hides any stutter.
+FrameBudget.Default = FrameBudget.Unlimited;
 
-- `TimeBudgetPerFrameDeferAgent` for stable frame rate
-- `UninterruptedDeferAgent` for fastest, uninterrupted loading
+// A stable frame rate during gameplay: at most 4 ms per frame.
+FrameBudget.Default = FrameBudget.FromMilliseconds(4);
 
-The recommended way is to set a global default defer agent. The easiest way to do this is to add the prefab `Runtime/Prefabs/glTF-StableFramerate.prefab` to your entrance scene. You can change the `FrameBudget` value of its `TimeBudgetPerFrameDeferAgent` component to tweak performance to your needs. An alternative for fastest loading is the prefab in `Runtime/Prefabs/glTF-FastestLoading.prefab`.
+// Relative to Application.targetFrameRate (30 fps is assumed while none is set). This is the default.
+FrameBudget.Default = FrameBudget.FromTargetFrameTime(.5f);
+```
 
-You can accomplish the same from script by calling `GltfImport.SetDefaultDeferAgent` (and `UnsetDefaultDeferAgent`, respectively).
+To give a single operation its own budget, pass it to the [GltfImport] constructor (or `GltfAsset.LoadAsync`, `GameObjectExport`):
 
-For most granular control, you can pass a custom defer agent to each individual `GltfImport` instance:
-
-[!code-cs [CustomDeferAgent](../Runtime/DocExamples/LoadGltfFromMemory.cs#CustomDeferAgent)]
+[!code-cs [CustomFrameBudget](../Runtime/DocExamples/LoadGltfFromMemory.cs#CustomFrameBudget)]
 
 > [!NOTE]
-> Depending on your glTF scene, using the `UninterruptedDeferAgent` may block the main thread for up to multiple seconds. Be sure to not do this during critical game play action.
+> Depending on your glTF scene, an unlimited budget may block the main thread for up to multiple seconds. Be sure to not do this during critical game play action.
 >
-> Using the `TimeBudgetPerFrameDeferAgent` does **not** guarantee a stutter free frame rate. This is because some sub tasks of the loading routine (like uploading a texture to the GPU) may take too long, cannot be interrupted and **have** to be done on the main thread.
+> A budget does **not** guarantee a stutter free frame rate. This is because some sub tasks of the loading routine (like uploading a texture to the GPU) may take too long, cannot be interrupted and **have** to be done on the main thread.
 
 ### Disposing Resources
 
-When you no longer need a loaded instance of a glTF scene you might want to remove it and free up all its resources (mainly memory). For that purpose [`GltfImport`][GltfImport] implements `IDisposable`. Calling [`GltfImport.Dispose`][GltfImportDispose] will destroy all its resources, regardless whether there's still an instance that might references them.
+When you no longer need a loaded instance of a glTF scene you might want to remove it and free up all its resources (mainly memory). For that purpose [`GltfImport`][GltfImport] implements `IDisposable`. Calling [`GltfImport.Dispose`][GltfImportDispose] will destroy all its resources, regardless whether there's still an instance that might references them. Calling it while loading is still in progress stops the load, which then returns `false`.
 
 ## Trademarks
 
@@ -237,6 +326,8 @@ When you no longer need a loaded instance of a glTF scene you might want to remo
 
 [CollectingLogger]: xref:Unity.Cloud.Gltfast.Logging.CollectingLogger
 [ConsoleLogger]: xref:Unity.Cloud.Gltfast.Logging.ConsoleLogger
+[FrameBudget]: xref:Unity.Cloud.Gltfast.FrameBudget
+[FrameBudget.Default]: xref:Unity.Cloud.Gltfast.FrameBudget.Default
 [GltfAsset]: xref:Unity.Cloud.Gltfast.GltfAsset
 [GltfImport]: xref:Unity.Cloud.Gltfast.GltfImport
 [GltfImportDispose]: xref:Unity.Cloud.Gltfast.GltfImportBase.Dispose
@@ -247,7 +338,7 @@ When you no longer need a loaded instance of a glTF scene you might want to remo
 [gltfasset_component]: Images/gltfasset_component.png  "Inspector showing a GltfAsset component added to a GameObject"
 [ICodeLogger]: xref:Unity.Cloud.Gltfast.Logging.ICodeLogger
 [IDownload]: xref:Unity.Cloud.Gltfast.Loading.IDownload
-[IInstantiator]: xref:Unity.Cloud.Gltfast.IInstantiator
+[IInstantiatorGeneric]: xref:Unity.Cloud.Gltfast.IInstantiator`1
 [IMaterialGenerator]: xref:Unity.Cloud.Gltfast.Materials.IMaterialGenerator
 [ImportSettings]: xref:Unity.Cloud.Gltfast.ImportSettings
 [InstantiationSettings]: xref:Unity.Cloud.Gltfast.InstantiationSettings

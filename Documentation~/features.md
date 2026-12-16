@@ -100,7 +100,7 @@ glTF defines an [extension mechanism][gltf-ext] that allows the base format to b
 |------------| ------ | ------
 | | |
 | **Khronos**
-| KHR_animation_pointer | | |
+| ³KHR_animation_pointer | ☑️ |
 | KHR_draco_mesh_compression | ✅ | ✅
 | KHR_lights_punctual | ✅ | ✅
 | KHR_materials_anisotropy | | |
@@ -131,6 +131,8 @@ glTF defines an [extension mechanism][gltf-ext] that allows the base format to b
 ¹: Without support for custom vertex attributes (e.g. `_ID`)
 
 ²: Archived/obsolete; Superseded by KHR_materials_specular
+
+³: Node transforms and morph target weights only
 
 Not investigated yet:
 
@@ -166,9 +168,9 @@ Not investigated yet:
 
 ### Custom extras and extensions
 
-Optional `extras` and `extensions` object properties are supported.
+Optional `extras` and `extensions` object properties are supported. The glTF specification allows `extras` to be any JSON value, not just an object, and glTFast retains all of them.
 
-See [glTFast Add-on API](UseCaseCustomExtras.md) for an example to import the `extras` property in a gltf asset.
+See [Inspect node extras](UseCaseNodeExtras.md) to make a node's `extras` visible in the Inspector, or [glTFast Add-on API](UseCaseCustomExtras.md) for an example of importing the `extras` property with custom behavior.
 
 ## Materials Details
 
@@ -259,14 +261,13 @@ glTFast's own shaders are typically used when the assets were imported with glTF
 Supported glTFast shaders/shader graphs:
 
 - Shader Graphs
-  - [x] `Shader Graphs/glTF-pbrMetallicRoughness`
-  - [x] `Shader Graphs/glTF-unlit`
-  - [ ] `Shader Graphs/glTF-pbrSpecularGlossiness`
-  - [ ] Legacy shader graphs (in folder `Runtime/Shader/Legacy`; used for Universal Render Pipeline 10.x and older)
+  - [x] `glTF/pbrMetallicRoughness`
+  - [x] `glTF/unlit`
+  - [ ] `glTF/pbrSpecularGlossiness`
 - Shaders
-  - [x] `glTF/PbrMetallicRoughness`
-  - [x] `glTF/Unlit`
-  - [ ] `glTF/PbrSpecularGlossiness`
+  - [x] `glTF/built-in/pbrMetallicRoughness`
+  - [x] `glTF/built-in/unlit`
+  - [ ] `glTF/built-in/pbrSpecularGlossiness`
 
 | Material Feature              | URP | HDRP | Built-In
 |-------------------------------|-----|------|----------

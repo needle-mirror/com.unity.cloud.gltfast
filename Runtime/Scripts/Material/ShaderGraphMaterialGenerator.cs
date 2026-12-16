@@ -76,11 +76,11 @@ namespace Unity.Cloud.Gltfast.Materials
 #endif
 
         /// <summary>Name of the shader graph used for PBR metallic/roughness materials</summary>
-        public const string MetallicShader = "glTF-pbrMetallicRoughness";
+        public const string MetallicShader = "pbrMetallicRoughness";
         /// <summary>Name of the shader graph used for unlit materials</summary>
-        public const string UnlitShader = "glTF-unlit";
+        public const string UnlitShader = "unlit";
         /// <summary>Name of the shader graph used for PBR specular/glossiness materials</summary>
-        public const string SpecularShader = "glTF-pbrSpecularGlossiness";
+        public const string SpecularShader = "pbrSpecularGlossiness";
 
         /// <summary>MotionVector shader tag name</summary>
         public const string MotionVectorTag = "MotionVector";
@@ -97,16 +97,16 @@ namespace Unity.Cloud.Gltfast.Materials
         const string k_ShaderPathPrefix = "Packages/" + GltfGlobals.GltfPackageName + "/Runtime/Shader/";
 #endif
 
-        const string k_ShaderGraphsPrefix = "Shader Graphs/";
+        const string k_ShaderGraphsPrefix = "glTF/";
 
         const string k_OcclusionKeyword = "_OCCLUSION";
         const string k_EmissiveKeyword = "_EMISSIVE";
         const string k_SpecularSetupKeyword = "_SPECULAR_SETUP";
 
         static readonly int k_BaseMapPropId = Shader.PropertyToID("baseColorTexture");
-        static readonly int k_BaseMapScaleTransformPropId = Shader.PropertyToID("baseColorTexture_ST"); //TODO: support in shader!
-        static readonly int k_BaseMapRotationPropId = Shader.PropertyToID("baseColorTexture_Rotation"); //TODO; support in shader!
-        static readonly int k_BaseMapUVChannelPropId = Shader.PropertyToID("baseColorTexture_texCoord"); //TODO; support in shader!
+        static readonly int k_BaseMapScaleTransformPropId = Shader.PropertyToID("baseColorTexture_ST"); // TODO: support in shader!
+        static readonly int k_BaseMapRotationPropId = Shader.PropertyToID("baseColorTexture_Rotation"); // TODO: support in shader!
+        static readonly int k_BaseMapUVChannelPropId = Shader.PropertyToID("baseColorTexture_texCoord"); // TODO: support in shader!
 
         // ReSharper disable MemberCanBeProtected.Global
         /// <summary>Shader property ID for property transmissionFactor</summary>
@@ -114,13 +114,6 @@ namespace Unity.Cloud.Gltfast.Materials
         /// <summary>Shader property ID for property transmissionTexture</summary>
         public static readonly int TransmissionTextureProperty = Shader.PropertyToID("transmissionTexture");
         // ReSharper restore MemberCanBeProtected.Global
-
-        // /// <summary>Shader property ID for property transmissionTexture_texCoord</summary>
-        // public static readonly int TransmissionTextureScaleTransformProperty = Shader.PropertyToID("transmissionTexture_texCoord");
-        // /// <summary>Shader property ID for property transmissionTexture_Rotation</summary>
-        // public static readonly int TransmissionTextureRotationProperty = Shader.PropertyToID("transmissionTexture_Rotation");
-        // /// <summary>Shader property ID for property transmissionTexture_texCoord</summary>
-        // public static readonly int TransmissionTextureUVChannelProperty = Shader.PropertyToID("transmissionTexture_texCoord");
 
         /// <summary>Shader property ID for property clearcoatFactor</summary>
         public static readonly int ClearcoatProperty = Shader.PropertyToID("clearcoatFactor");
@@ -263,7 +256,7 @@ namespace Unity.Cloud.Gltfast.Materials
                 if (specGloss != null)
                 {
                     baseColorLinear = specGloss.DiffuseFactor;
-                    material.SetVector(MaterialProperty.DiffuseFactor, ((UnityEngine.Color)specGloss.DiffuseFactor).gamma);
+                    material.SetVector(MaterialProperty.DiffuseFactor, (UnityEngine.Color)specGloss.DiffuseFactor);
                     material.SetVector(MaterialProperty.SpecularFactor, (UnityEngine.Color)specGloss.SpecularFactor);
                     material.SetFloat(MaterialProperty.GlossinessFactor, specGloss.GlossinessFactor);
 
@@ -318,7 +311,7 @@ namespace Unity.Cloud.Gltfast.Materials
                     material.SetFloat(MaterialProperty.Metallic, gltfMaterial.PbrMetallicRoughness.MetallicFactor);
                     material.SetFloat(MaterialProperty.RoughnessFactor, gltfMaterial.PbrMetallicRoughness.RoughnessFactor);
 
-                    if (TrySetTexture(
+                    TrySetTexture(
                         gltfMaterial.PbrMetallicRoughness.MetallicRoughnessTexture,
                         material,
                         gltf,
@@ -326,10 +319,7 @@ namespace Unity.Cloud.Gltfast.Materials
                         MaterialProperty.MetallicRoughnessMapScaleTransform,
                         MaterialProperty.MetallicRoughnessMapRotation,
                         MaterialProperty.MetallicRoughnessMapTexCoord
-                        ))
-                    {
-                        // material.EnableKeyword(KW_METALLIC_ROUGHNESS_MAP);
-                    }
+                        );
 
                     // TODO: When the occlusionTexture equals the metallicRoughnessTexture, we could sample just once instead of twice.
                     // if (!DifferentIndex(gltfMaterial.occlusionTexture,gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture)) {
@@ -442,11 +432,11 @@ namespace Unity.Cloud.Gltfast.Materials
                     break;
             }
 
-            material.SetVector(MaterialProperty.BaseColor, baseColorLinear.gamma);
+            material.SetVector(MaterialProperty.BaseColor, baseColorLinear);
 
             if (gltfMaterial.EmissiveFactor != Color.Black)
             {
-                material.SetColor(MaterialProperty.EmissiveFactor, gltfMaterial.EmissiveFactor);
+                material.SetVector(MaterialProperty.EmissiveFactor, (UnityEngine.Color)gltfMaterial.EmissiveFactor);
                 material.EnableKeyword(k_EmissiveKeyword);
             }
 

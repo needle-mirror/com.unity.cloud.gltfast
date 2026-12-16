@@ -19,9 +19,7 @@ namespace Unity.Cloud.Gltfast
             ImportContext context,
             ImportSettings settings,
             int imageIndex,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings loadSettings,
             Task<IReadOnlyDisposableData> dataTask,
             ImportAddonInstanceCollection addons,
             CancellationToken cancellationToken
@@ -33,30 +31,22 @@ namespace Unity.Cloud.Gltfast
                 return ImageResult.Null;
             }
 
-            while (context.DeferAgent.ShouldDefer())
-            {
-                cancellationToken.ThrowIfCancellationRequestedWithTracking();
-                await Task.Yield();
-            }
+            await context.Deferrer.YieldAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequestedWithTracking();
 
-            var task = addons
+            var addonTask = addons
                 ?.First<ITextureImageLoader>(addon => addon.IsAbleToLoad(data.Data.AsReadOnlySpan()))
-                ?.LoadImageAsync(
-                    data.Data,
-                    linear,
-                    readable,
-                    generateMipMaps,
-                    cancellationToken);
-            if (task != null)
+                ?.LoadImageGovernedAsync(context, data.Data, loadSettings, cancellationToken);
+            if (addonTask != null)
             {
-                return await task;
+                return await addonTask;
             }
 
             if (ImageFormatDetection.IsPngOrJpeg(data.Data.AsReadOnlySpan()))
             {
 #if UNITY_IMAGECONVERSION
                 return await ImageConversionImageLoader.LoadAsync(
-                    context, settings, data.Data, linear, readable, cancellationToken);
+                    context, settings, data.Data, loadSettings.Linear, loadSettings.Readable, cancellationToken);
 #else
                 context.Logger?.Error(LogCode.ImageConversionNotEnabled);
                 return ImageResult.Null;
@@ -66,9 +56,15 @@ namespace Unity.Cloud.Gltfast
             if (ImageFormatDetection.IsKtx(data.Data.AsReadOnlySpan()))
             {
 #if KTX_IS_RECENT
-                var result = await KtxImageLoader.LoadAsync(
-                    context, settings, data.Data, linear, readable, cancellationToken);
-                return result;
+                // KTX for Unity creates the texture after its own awaits, so it is governed like an add-on.
+                Task<ImageResult> task;
+                using (context.ExtensionContext.Install(cancellationToken))
+                {
+                    task = KtxImageLoader.LoadAsync(
+                        context, settings, data.Data, loadSettings.Linear, loadSettings.Readable, cancellationToken);
+                }
+
+                return await task;
 #else
                 context.Logger?.Error(
                     LogCode.PackageMissing, "KTX for Unity", ExtensionName.TextureBasisUniversal);
@@ -93,13 +89,11 @@ namespace Unity.Cloud.Gltfast
         }
 
         internal static async Task<ImageResult> LoadImageAsync(
+            ImportContext context,
             Task<IReadOnlyDisposableData> dataTask,
-            bool linear,
-            bool readable,
-            bool generateMipMaps,
+            ImageLoadSettings loadSettings,
             CancellationToken cancellationToken,
-            ITextureImageLoader loader,
-            IDeferAgent deferAgent
+            ITextureImageLoader loader
         )
         {
             using var data = await dataTask;
@@ -107,12 +101,10 @@ namespace Unity.Cloud.Gltfast
             {
                 return ImageResult.Null;
             }
-            while (deferAgent.ShouldDefer())
-            {
-                cancellationToken.ThrowIfCancellationRequestedWithTracking();
-                await Task.Yield();
-            }
-            return await loader.LoadImageAsync(data.Data, linear, readable, generateMipMaps, cancellationToken);
+            await context.Deferrer.YieldAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequestedWithTracking();
+
+            return await loader.LoadImageGovernedAsync(context, data.Data, loadSettings, cancellationToken);
         }
 
         internal static async ValueTask<IReadOnlyDisposableData> LoadDataAsync(
@@ -129,7 +121,10 @@ namespace Unity.Cloud.Gltfast
             }
 
             if (cancellationToken.IsCancellationRequested)
+            {
+                download.Dispose();
                 return null;
+            }
 
             if (download.Success)
             {
@@ -137,6 +132,7 @@ namespace Unity.Cloud.Gltfast
             }
 
             context.Logger?.Error(LogCode.TextureDownloadFailed, download.Error, uri.ToString());
+            download.Dispose();
             return null;
         }
     }

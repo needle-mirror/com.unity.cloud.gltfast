@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using UnityEngine.Scripting.APIUpdating;
-#if DRACO_IS_INSTALLED
+#if DRACO_6_OR_NEWER
+using Unity.Cloud.Draco.Encode;
+#elif DRACO_IS_INSTALLED
 using Draco.Encode;
 #endif
 
@@ -15,7 +17,6 @@ namespace Unity.Cloud.Gltfast.Export
     public class DracoExportSettings
     {
         // TODO: Look into world-space size and precision based quantization
-        // public float positionalPrecision = 0.001f;
 
         /// <summary>Encoding speed level. 0 means slow and small. 10 is fastest.</summary>
         public int encodingSpeed = 0;

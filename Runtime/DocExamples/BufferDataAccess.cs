@@ -72,7 +72,7 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
 
         public override bool SupportsGltfExtension(string extensionName) => false;
         public override void Inject(IInstantiator instantiator) { }
-        public override void Dispose() { }
+        protected override void Dispose(bool disposing) { }
     }
     #endregion
 
@@ -123,7 +123,13 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
 
             public override bool SupportsGltfExtension(string extensionName) => false;
             public override void Inject(IInstantiator instantiator) { }
-            public override void Dispose() => Lease?.Dispose();
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    Lease?.Dispose();
+                }
+            }
         }
 
         public static async Task<int> BufferViewSizeAfterImportAsync(string filePath, int bufferViewIndex)

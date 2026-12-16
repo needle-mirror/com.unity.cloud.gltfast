@@ -139,7 +139,10 @@ namespace Unity.Cloud.Gltfast.Utils
                     }
                     else
                     {
-                        m_WorkItemsWaiting.WaitOne();
+                        // Blocking the main thread starves the frame scheduler, so pump it here. Work posted to it from
+                        // other threads does not signal this context, hence the short wait instead of an unbounded one.
+                        FrameScheduler.Instance.Pump();
+                        m_WorkItemsWaiting.WaitOne(1);
                     }
                 }
             }

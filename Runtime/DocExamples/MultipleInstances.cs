@@ -44,8 +44,7 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
                     }
                 };
                 var instantiator = new GameObjectInstantiator(gltfImport, go.transform);
-                await gltfImport.InstantiateMainSceneAsync(instantiator);
-                var scene = instantiator.SceneInstance;
+                var scene = await gltfImport.InstantiateMainSceneAsync(instantiator);
                 var materialsVariantsControl = scene.MaterialsVariantsControl;
 
                 if (materialsVariantsControl != null)

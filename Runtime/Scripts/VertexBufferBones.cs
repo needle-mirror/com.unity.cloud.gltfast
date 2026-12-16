@@ -19,12 +19,22 @@ namespace Unity.Cloud.Gltfast
     sealed class VertexBufferBones : IDisposable
     {
         readonly ICodeLogger m_Logger;
+        readonly bool m_NormalizeBoneWeights;
 
         NativeArray<VBones> m_Data;
 
-        public VertexBufferBones(int vertexCount, ICodeLogger logger)
+        internal int Length => m_Data.Length;
+
+        internal VBones this[int index]
+        {
+            get => m_Data[index];
+            set => m_Data[index] = value;
+        }
+
+        public VertexBufferBones(int vertexCount, ICodeLogger logger, bool normalizeBoneWeights)
         {
             m_Logger = logger;
+            m_NormalizeBoneWeights = normalizeBoneWeights;
             Profiler.BeginSample("AllocateNativeArray");
             m_Data = new NativeArray<VBones>(vertexCount, VertexBufferGeneratorBase.defaultAllocator);
             Profiler.EndSample();
@@ -34,13 +44,16 @@ namespace Unity.Cloud.Gltfast
             int weightsAccessorIndex,
             int jointsAccessorIndex,
             int offset,
+            int vertexCount,
             BufferStore buffers
         )
         {
             Profiler.BeginSample("ScheduleVertexBonesJob");
 
-            buffers.GetAccessorAndData(weightsAccessorIndex, out var weightsAcc, out var weightsData, out var weightsByteStride);
-            if (weightsAcc == null)
+            var weightsAcc = buffers.GetAccessor(weightsAccessorIndex);
+            if (buffers.TryGetAccessorPointer(weightsAcc, 4, out var weightsData, out var weightsByteStride)
+                != BufferAccessStatus.Success
+                || weightsAcc.Count > vertexCount)
             {
                 m_Logger?.Error(LogCode.AccessorAccessFailed, weightsAccessorIndex.ToString());
                 Profiler.EndSample();
@@ -50,6 +63,21 @@ namespace Unity.Cloud.Gltfast
             {
                 m_Logger?.Error(LogCode.SparseAccessor, "bone weights");
             }
+
+            var jointsAcc = buffers.GetAccessor(jointsAccessorIndex);
+            if (buffers.TryGetAccessorPointer(jointsAcc, 4, out var jointsData, out var jointsByteStride)
+                != BufferAccessStatus.Success
+                || jointsAcc.Count > vertexCount)
+            {
+                m_Logger?.Error(LogCode.AccessorAccessFailed, jointsAccessorIndex.ToString());
+                Profiler.EndSample();
+                return null;
+            }
+            if (jointsAcc.IsSparse)
+            {
+                m_Logger?.Error(LogCode.SparseAccessor, "bone joints");
+            }
+
             // Ignoring NativeArray safety here, so that multiple jobs (one per sub-mesh) can write to the same array.
             var vDataPtr = (byte*)NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(m_Data);
 
@@ -77,17 +105,6 @@ namespace Unity.Cloud.Gltfast
             }
 
             {
-                buffers.GetAccessorAndData(jointsAccessorIndex, out var jointsAcc, out var jointsData, out var jointsByteStride);
-                if (jointsAcc == null)
-                {
-                    m_Logger?.Error(LogCode.AccessorAccessFailed, jointsAccessorIndex.ToString());
-                    Profiler.EndSample();
-                    return null;
-                }
-                if (jointsAcc.IsSparse)
-                {
-                    m_Logger?.Error(LogCode.SparseAccessor, "bone joints");
-                }
                 var h = GetJointsJob(
                     jointsData,
                     jointsAcc.Count,
@@ -103,6 +120,7 @@ namespace Unity.Cloud.Gltfast
                 }
                 else
                 {
+                    weightsHandle.Complete();
                     Profiler.EndSample();
                     return null;
                 }
@@ -114,34 +132,26 @@ namespace Unity.Cloud.Gltfast
 
         public JobHandle ScheduleSortAndNormalizeBoneWeightsJob(JobHandle dependsOn)
         {
-            var skinWeights = (int)QualitySettings.skinWeights;
-
-#if UNITY_EDITOR
-            // If this is design-time import, fix and import all weights.
-            if (!UnityEditor.EditorApplication.isPlaying || skinWeights < 4)
+            // A design-time import fixes and imports all weights, whatever the quality setting allows.
+            var designTimeImport = DesignTimeImport.Active;
+            var skinWeights = designTimeImport ? 4 : (int)QualitySettings.skinWeights;
+            if (designTimeImport || skinWeights < 4)
             {
-                if (!UnityEditor.EditorApplication.isPlaying)
-                {
-                    skinWeights = 4;
-                }
-#else
-            if (skinWeights < 4)
-            {
-#endif
                 return new SortAndNormalizeBoneWeightsJob
                 {
                     bones = m_Data,
                     skinWeights = math.max(1, skinWeights)
                 }.Schedule(m_Data.Length, GltfImport.DefaultBatchCount, dependsOn);
             }
-#if GLTFAST_SAFE
-            // Re-normalizing alone is sufficient
-            return new RenormalizeBoneWeightsJob {
-                bones = m_Data,
+            if (!m_NormalizeBoneWeights)
+            {
+                return dependsOn;
+            }
+            // Sorting is unnecessary once all weights are imported; re-normalizing alone is sufficient.
+            return new RenormalizeBoneWeightsJob
+            {
+                bones = m_Data
             }.Schedule(m_Data.Length, GltfImport.DefaultBatchCount, dependsOn);
-#else
-            return dependsOn;
-#endif
         }
 
         public void AddDescriptors(VertexAttributeDescriptor[] dst, int offset, int stream)
@@ -173,7 +183,7 @@ namespace Unity.Cloud.Gltfast
             void* input,
             int count,
             AccessorDataType inputType,
-            int? inputByteStride,
+            int inputByteStride,
             float4* output,
             int outputByteStride
             )
@@ -185,7 +195,7 @@ namespace Unity.Cloud.Gltfast
                 case AccessorDataType.Float:
                     var jobTangentI = new ConvertBoneWeightsFloatToFloatInterleavedJob
                     {
-                        inputByteStride = inputByteStride ?? sizeof(float4),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -196,7 +206,7 @@ namespace Unity.Cloud.Gltfast
                 {
                     var job = new ConvertBoneWeightsUInt16ToFloatInterleavedJob
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(ushort),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -208,7 +218,7 @@ namespace Unity.Cloud.Gltfast
                 {
                     var job = new ConvertBoneWeightsUInt8ToFloatInterleavedJob
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(byte),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -230,7 +240,7 @@ namespace Unity.Cloud.Gltfast
             void* input,
             int count,
             AccessorDataType inputType,
-            int? inputByteStride,
+            int inputByteStride,
             uint4* output,
             int outputByteStride,
             ICodeLogger logger
@@ -243,7 +253,7 @@ namespace Unity.Cloud.Gltfast
                 case AccessorDataType.UnsignedByte:
                     var jointsUInt8Job = new ConvertBoneJointsUInt8ToUInt32Job
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(byte),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output
@@ -253,7 +263,7 @@ namespace Unity.Cloud.Gltfast
                 case AccessorDataType.UnsignedShort:
                     var jointsUInt16Job = new ConvertBoneJointsUInt16ToUInt32Job
                     {
-                        inputByteStride = inputByteStride ?? 4 * sizeof(ushort),
+                        inputByteStride = inputByteStride,
                         input = (byte*)input,
                         outputByteStride = outputByteStride,
                         result = output

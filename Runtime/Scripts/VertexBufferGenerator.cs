@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Unity.Cloud.Gltfast.Logging;
 using Unity.Cloud.Gltfast.Objects;
-using Unity.Cloud.Gltfast.Vertex;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -29,8 +28,9 @@ namespace Unity.Cloud.Gltfast
         bool m_HasTangents;
         bool m_HasColors;
         bool m_HasBones;
+        bool m_ColorsAndTexCoordsShareStream;
 
-        VertexBufferTexCoordsBase m_TexCoords;
+        VertexBufferTexCoords m_TexCoords;
         VertexBufferColors m_Colors;
         VertexBufferBones m_Bones;
 
@@ -64,8 +64,13 @@ namespace Unity.Cloud.Gltfast
             return false;
         }
 
-        public VertexBufferGenerator(int primitiveCount, BufferStore buffers, ICodeLogger logger)
-            : base(primitiveCount, buffers, logger)
+        public VertexBufferGenerator(
+            int primitiveCount,
+            BufferStore buffers,
+            ICodeLogger logger,
+            bool normalizeBoneWeights
+            )
+            : base(primitiveCount, buffers, logger, normalizeBoneWeights)
         { }
 
         public override void AddPrimitive(Attributes att)
@@ -88,17 +93,13 @@ namespace Unity.Cloud.Gltfast
             VertexIntervals[m_Attributes.Length] = vertexCount;
         }
 
-        public override async Task<bool> CreateVertexBufferAsync()
+        public override async Task<bool> CreateVertexBufferAsync(Deferrer deferrer)
         {
             var jh = CreateVertexBufferHandle();
             if (!jh.HasValue)
                 return false;
 
-            while (!jh.Value.IsCompleted)
-            {
-                await Task.Yield();
-            }
-            jh.Value.Complete();
+            await deferrer.WaitAsync(jh.Value);
             return true;
         }
 
@@ -114,41 +115,38 @@ namespace Unity.Cloud.Gltfast
             var firstAttributes = m_Attributes[0];
 
             var uvSetCount = firstAttributes.GetTexCoordsCount();
-            if (uvSetCount > 0)
+            if (uvSetCount > maxUvSetCount)
             {
-                if (uvSetCount > maxUvSetCount)
-                {
-                    // More than eight UV sets are not supported yet
-                    m_Logger?.Warning(LogCode.UVLimit);
-                    uvSetCount = maxUvSetCount;
-                }
-
-                jobCount += uvSetCount * m_Attributes.Length;
-                m_TexCoords = uvSetCount switch
-                {
-                    1 => new VertexBufferTexCoords<VTexCoord1>(uvSetCount, VertexCount, m_Logger),
-                    2 => new VertexBufferTexCoords<VTexCoord2>(uvSetCount, VertexCount, m_Logger),
-                    3 => new VertexBufferTexCoords<VTexCoord3>(uvSetCount, VertexCount, m_Logger),
-                    4 => new VertexBufferTexCoords<VTexCoord4>(uvSetCount, VertexCount, m_Logger),
-                    5 => new VertexBufferTexCoords<VTexCoord5>(uvSetCount, VertexCount, m_Logger),
-                    6 => new VertexBufferTexCoords<VTexCoord6>(uvSetCount, VertexCount, m_Logger),
-                    7 => new VertexBufferTexCoords<VTexCoord7>(uvSetCount, VertexCount, m_Logger),
-                    _ => new VertexBufferTexCoords<VTexCoord8>(uvSetCount, VertexCount, m_Logger)
-                };
+                // More than eight UV sets are not supported yet
+                m_Logger?.Warning(LogCode.UVLimit);
+                uvSetCount = maxUvSetCount;
             }
 
             m_HasColors = firstAttributes.GetColor(0).HasValue;
+            m_HasBones = firstAttributes.GetWeight(0).HasValue && firstAttributes.GetJoint(0).HasValue;
+            m_ColorsAndTexCoordsShareStream = m_HasBones && m_HasColors && uvSetCount > 0;
+
             if (m_HasColors)
             {
                 jobCount += m_Attributes.Length;
-                m_Colors = new VertexBufferColors(VertexCount, m_Logger);
+                var colorsByteStride = sizeof(float4);
+                if (m_ColorsAndTexCoordsShareStream)
+                    colorsByteStride += uvSetCount * sizeof(float2);
+                m_Colors = new VertexBufferColors(VertexCount, colorsByteStride, m_Logger);
             }
 
-            m_HasBones = firstAttributes.GetWeight(0).HasValue && firstAttributes.GetJoint(0).HasValue;
+            if (uvSetCount > 0)
+            {
+                jobCount += uvSetCount * m_Attributes.Length;
+                m_TexCoords = m_ColorsAndTexCoordsShareStream
+                    ? new VertexBufferTexCoords(uvSetCount, m_Colors.Data, m_Colors.ByteStride, sizeof(float4), m_Logger)
+                    : new VertexBufferTexCoords(uvSetCount, VertexCount, m_Logger);
+            }
+
             if (m_HasBones)
             {
                 jobCount++;
-                m_Bones = new VertexBufferBones(VertexCount, m_Logger);
+                m_Bones = new VertexBufferBones(VertexCount, m_Logger, m_NormalizeBoneWeights);
             }
 
             for (var i = 0; i < m_Attributes.Length; i++)
@@ -185,36 +183,48 @@ namespace Unity.Cloud.Gltfast
             {
                 var att = m_Attributes[i];
                 if (!SchedulePositionsJobs(i, vDataPtr, outputByteStride, handles, ref handleIndex))
-                    return null;
+                    return AbortJobs(handles);
 
                 if (att.Normal >= 0
                     && !ScheduleNormalsJobs(att, vDataPtr, outputByteStride, i, handles, ref handleIndex, m_Logger)
                     )
-                    return null;
+                    return AbortJobs(handles);
 
                 if (att.Tangent >= 0
                     && !ScheduleTangentsJobs(att, vDataPtr, outputByteStride, i, handles, ref handleIndex)
                    )
-                    return null;
+                    return AbortJobs(handles);
 
-                if (m_TexCoords != null)
-                {
-                    handleIndex = ScheduleTexCoordJobs(att, uvSetCount, i, handles, handleIndex);
-                }
+                if (m_TexCoords != null && !ScheduleTexCoordJobs(att, uvSetCount, i, handles, ref handleIndex))
+                    return AbortJobs(handles);
 
                 if (m_HasColors && !ScheduleColorsJobs(att, i, handles, ref handleIndex))
-                    return null;
+                    return AbortJobs(handles);
             }
             if (m_HasBones && !ScheduleVertexBonesJobs(m_Attributes, handles.GetSubArray(handleIndex, 1)))
-                return null;
+                return AbortJobs(handles);
 
             var handle = jobCount > 1 ? JobHandle.CombineDependencies(handles) : handles[0];
             handles.Dispose();
             return handle;
         }
 
+        static JobHandle? AbortJobs(NativeArray<JobHandle> handles)
+        {
+            CompleteAndDispose(handles);
+            return null;
+        }
+
         unsafe bool SchedulePositionsJobs(int i, byte* vDataPtr, int outputByteStride, NativeArray<JobHandle> handles, ref int handleIndex)
         {
+            void* posIndexData = null;
+            void* posValueData = null;
+            if (m_PositionAccessors[i].IsSparse
+                && !TryGetVector3SparseData(m_Buffers, m_PositionAccessors[i], m_Logger, out posIndexData, out posValueData))
+            {
+                return false;
+            }
+
             JobHandle? h = null;
 
             if (m_PositionAccessors[i].BufferView is >= 0)
@@ -233,9 +243,7 @@ namespace Unity.Cloud.Gltfast
 
             if (m_PositionAccessors[i].IsSparse)
             {
-                m_Buffers.GetAccessorSparseIndices(m_PositionAccessors[i].Sparse.Indices, out var posIndexData);
-                m_Buffers.GetAccessorSparseValues(m_PositionAccessors[i].Sparse.Values, out var posValueData);
-                var sparseJobHandle = GetVector3SparseJob(
+                handles[handleIndex] = GetVector3SparseJob(
                     posIndexData,
                     posValueData,
                     m_PositionAccessors[i].Sparse.Count,
@@ -246,16 +254,7 @@ namespace Unity.Cloud.Gltfast
                     dependsOn: ref h,
                     m_PositionAccessors[i].Normalized
                 );
-                if (sparseJobHandle.HasValue)
-                {
-                    handles[handleIndex] = sparseJobHandle.Value;
-                    handleIndex++;
-                }
-                else
-                {
-                    Profiler.EndSample();
-                    return false;
-                }
+                handleIndex++;
             }
 
             if (h.HasValue)
@@ -282,12 +281,13 @@ namespace Unity.Cloud.Gltfast
             ICodeLogger logger
             )
         {
-            m_Buffers.GetAccessorAndData(
-                att.Normal.Value,
-                out var nrmAcc,
-                out var input,
-                out var inputByteStride
-            );
+            var nrmAcc = m_Buffers.GetAccessor(att.Normal.Value);
+            GetVertexRange(i, out _, out var vertexCount);
+            if (nrmAcc == null || nrmAcc.Count > vertexCount)
+            {
+                m_Logger?.Error(LogCode.AccessorAccessFailed, att.Normal.Value.ToString());
+                return false;
+            }
             if (nrmAcc.IsSparse)
             {
                 m_Logger?.Error(LogCode.SparseAccessor, "normals");
@@ -320,12 +320,15 @@ namespace Unity.Cloud.Gltfast
 
         unsafe bool ScheduleTangentsJobs(Attributes att, byte* vDataPtr, int outputByteStride, int i, NativeArray<JobHandle> handles, ref int handleIndex)
         {
-            m_Buffers.GetAccessorAndData(
-                att.Tangent.Value,
-                out var tanAcc,
-                out var input,
-                out var inputByteStride
-            );
+            var tanAcc = m_Buffers.GetAccessor(att.Tangent.Value);
+            GetVertexRange(i, out _, out var vertexCount);
+            if (m_Buffers.TryGetAccessorPointer(tanAcc, 4, out var input, out var inputByteStride)
+                != BufferAccessStatus.Success
+                || tanAcc.Count > vertexCount)
+            {
+                m_Logger?.Error(LogCode.AccessorAccessFailed, att.Tangent.Value.ToString());
+                return false;
+            }
             if (tanAcc.IsSparse)
             {
                 m_Logger?.Error(LogCode.SparseAccessor, "tangents");
@@ -354,7 +357,7 @@ namespace Unity.Cloud.Gltfast
             return true;
         }
 
-        int ScheduleTexCoordJobs(Attributes att, int uvSetCount, int i, NativeArray<JobHandle> handles, int handleIndex)
+        bool ScheduleTexCoordJobs(Attributes att, int uvSetCount, int i, NativeArray<JobHandle> handles, ref int handleIndex)
         {
             var uvAccessors = new int[uvSetCount];
             for (var uv = 0; uv < uvSetCount; uv++)
@@ -362,21 +365,25 @@ namespace Unity.Cloud.Gltfast
                 uvAccessors[uv] = att.GetTexCoord(uv) ?? -1;
             }
 
-            m_TexCoords.ScheduleVertexUVJobs(
-                VertexIntervals[i],
+            GetVertexRange(i, out var baseVertex, out var vertexCount);
+            var success = m_TexCoords.ScheduleVertexUVJobs(
+                baseVertex,
+                vertexCount,
                 uvAccessors,
                 handles.GetSubArray(handleIndex, uvAccessors.Length),
                 m_Buffers
             );
             handleIndex += uvAccessors.Length;
-            return handleIndex;
+            return success;
         }
 
         bool ScheduleColorsJobs(Attributes att, int i, NativeArray<JobHandle> handles, ref int handleIndex)
         {
+            GetVertexRange(i, out var baseVertex, out var vertexCount);
             var success = m_Colors.ScheduleVertexColorJob(
                 att.GetColor(0).Value,
-                VertexIntervals[i],
+                baseVertex,
+                vertexCount,
                 handles.GetSubArray(handleIndex, 1),
                 m_Buffers
             );
@@ -397,7 +404,10 @@ namespace Unity.Cloud.Gltfast
                 for (var i = 0; i < attributes.Length; i++)
                 {
                     if (!ScheduleVertexBonesJob(i, out var boneHandle))
+                    {
+                        CompleteAndDispose(boneHandles);
                         return false;
+                    }
                     boneHandles[i] = boneHandle;
                 }
                 handles[0] = JobHandle.CombineDependencies(boneHandles);
@@ -415,11 +425,13 @@ namespace Unity.Cloud.Gltfast
             bool ScheduleVertexBonesJob(int i, out JobHandle handle)
             {
                 var att = attributes[i];
+                GetVertexRange(i, out var baseVertex, out var vertexCount);
 
                 var h = m_Bones.ScheduleVertexBonesJob(
                     att.GetWeight(0).Value,
                     att.GetJoint(0).Value,
-                    VertexIntervals[i],
+                    baseVertex,
+                    vertexCount,
                     m_Buffers
                 );
                 if (!h.HasValue)
@@ -462,7 +474,8 @@ namespace Unity.Cloud.Gltfast
             {
                 m_Colors.AddDescriptors(m_Descriptors, vadCount, stream);
                 vadCount++;
-                stream++;
+                if (!m_ColorsAndTexCoordsShareStream)
+                    stream++;
             }
 
             if (m_TexCoords != null)
@@ -504,7 +517,7 @@ namespace Unity.Cloud.Gltfast
                 stream++;
             }
 
-            if (m_TexCoords != null)
+            if (m_TexCoords != null && !m_ColorsAndTexCoordsShareStream)
             {
                 m_TexCoords.ApplyOnMesh(msh, stream, flags);
                 stream++;

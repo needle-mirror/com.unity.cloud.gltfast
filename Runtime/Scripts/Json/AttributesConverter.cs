@@ -5,13 +5,21 @@ using System;
 using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Generic;
+using System.Text;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 
 namespace Unity.Cloud.Gltfast.Objects
 {
     class AttributesConverter : JsonConverter<Attributes>
     {
+        const int k_MaxSetIndex = 255;
+
         static ReadOnlySpan<byte> k_Position => new[] {
             (byte)'P', (byte)'O', (byte)'S', (byte)'I', (byte)'T', (byte)'I', (byte)'O', (byte)'N'
         };
@@ -132,8 +140,7 @@ namespace Unity.Cloud.Gltfast.Objects
                 var length = (int)sequence.Length;
                 if (length > 32)
                 {
-                    index = 0;
-                    return false;
+                    return TryParseIndex(sequence.ToArray(), prefix, out index);
                 }
                 Span<byte> scratch = stackalloc byte[32];
                 sequence.CopyTo(scratch);
@@ -157,7 +164,15 @@ namespace Unity.Cloud.Gltfast.Objects
                 {
                     return false;
                 }
-                index = index * 10 + (b - (byte)'0');
+                if (index <= k_MaxSetIndex)
+                {
+                    index = index * 10 + (b - (byte)'0');
+                }
+            }
+            if (index > k_MaxSetIndex)
+            {
+                throw new JsonException(
+                    $"Attribute {Encoding.UTF8.GetString(span)} exceeds the maximum set index {k_MaxSetIndex}.");
             }
             return true;
         }

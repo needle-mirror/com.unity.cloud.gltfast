@@ -20,7 +20,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using Unity.Cloud.Gltfast.Logging;
 using Unity.Cloud.Gltfast.Utils;
@@ -28,15 +27,16 @@ using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
 using UnityEngine.Rendering;
+using AsyncHelpers = Unity.Cloud.Gltfast.Utils.AsyncHelpers;
 using Object = UnityEngine.Object;
 
 namespace Unity.Cloud.Gltfast.Editor
 {
 
 #if ENABLE_DEFAULT_GLB_IMPORTER
-    [ScriptedImporter(1, new[] { "gltf", "glb" })]
+    [ScriptedImporter(2, new[] { "gltf", "glb" })]
 #else
-    [ScriptedImporter(1, null, overrideExts: new[] { "gltf","glb" })]
+    [ScriptedImporter(2, null, overrideExts: new[] { "gltf","glb" })]
 #endif
     class GltfImporter : ScriptedImporter
     {
@@ -64,15 +64,8 @@ namespace Unity.Cloud.Gltfast.Editor
         HashSet<string> m_ImportedNames;
         HashSet<Object> m_ImportedObjects;
 
-        // static string[] GatherDependenciesFromSourceFile(string path) {
-        //     // Called before actual import for each changed asset that is imported by this importer type
-        //     // Extract the dependencies for the asset specified in path.
-        //     // For asset dependencies that are discovered, return them in the string array, where the string is the path to asset
-        //
-        //     // TODO: Texture files with relative URIs should be included here
-        //     return null;
-        // }
-
+        // GatherDependenciesFromSourceFile is not overridden: texture files referenced by relative URI are
+        // registered as dependencies only after the import ran (ctx.DependsOnSourceAsset below), never before.
         public override void OnImportAsset(AssetImportContext ctx)
         {
 
@@ -83,7 +76,7 @@ namespace Unity.Cloud.Gltfast.Editor
 
             m_Gltf = new GltfImport(
                 downloadProvider,
-                new UninterruptedDeferAgent(),
+                FrameBudget.Unlimited,
                 null,
                 logger
                 );
@@ -234,23 +227,6 @@ namespace Unity.Cloud.Gltfast.Editor
                     }
                 }
 
-                // TODO seems the states don't properly connect to the Animator here
-                // (would need to be saved as SubAssets of the AnimatorController)
-                // var animators = go.GetComponentsInChildren<Animator>();
-                // foreach (var animator in animators)
-                // {
-                //     var controller = animator.runtimeAnimatorController as UnityEditor.Animations.AnimatorController;
-                //     if (controller != null) {
-                //         AddObjectToAsset(ctx, $"animatorControllers/{animator.name}", controller);
-                //         foreach (var layer in controller.layers)
-                //         {
-                //             var stateMachine = layer.stateMachine;
-                //             stateMachine.hideFlags = HideFlags.HideInHierarchy;
-                //             if(stateMachine)
-                //                 AddObjectToAsset(ctx, $"animatorControllers/{animator.name}/{stateMachine.name}", stateMachine);
-                //         }
-                //     }
-                // }
 #endif
 
                 m_ImportedNames = null;
@@ -289,9 +265,13 @@ namespace Unity.Cloud.Gltfast.Editor
                 reportItemList.AddRange(instantiationLogger.Items);
             }
 
-            if (reportItemList.Any(x => x.Type == LogType.Error || x.Type == LogType.Exception))
+            foreach (var item in reportItemList)
             {
-                Debug.LogError($"Failed to import {assetPath} (see inspector for details)", this);
+                if (item.Type == LogType.Error || item.Type == LogType.Exception)
+                {
+                    Debug.LogError($"Failed to import {assetPath} (see inspector for details)", this);
+                    break;
+                }
             }
             reportItems = reportItemList.ToArray();
 
@@ -326,8 +306,8 @@ namespace Unity.Cloud.Gltfast.Editor
             var go = new GameObject(sceneObjectName);
             var instantiator = new GameObjectInstantiator(m_Gltf, go.transform, instantiationLogger, instantiationSettings);
             var index = sceneIndex;
-            var success = AsyncHelpers.RunSync(() => m_Gltf.InstantiateSceneAsync(instantiator, index));
-            if (!success)
+            var sceneInstance = AsyncHelpers.RunSync(() => m_Gltf.InstantiateSceneAsync(instantiator, index));
+            if (sceneInstance == null)
             {
                 throw new InvalidOperationException("Instantiating scene failed");
             }
@@ -372,6 +352,12 @@ namespace Unity.Cloud.Gltfast.Editor
                 var variantsControl = instantiator.SceneInstance.MaterialsVariantsControl;
                 AsyncHelpers.RunSync(() => variantsControl.ApplyMaterialsVariantAsync(materialsVariantIndex.Value));
             }
+
+            if (sceneTransform != go.transform)
+            {
+                sceneTransform.SetParent(null, false);
+                Object.DestroyImmediate(go);
+            }
             AddObjectToAsset(ctx, $"scenes/{sceneObjectName}", sceneGo);
             if (sceneIndex == m_Gltf.DefaultSceneIndex && !materialsVariantIndex.HasValue)
             {
@@ -413,7 +399,14 @@ namespace Unity.Cloud.Gltfast.Editor
         static bool HasSecondaryUVs(Mesh mesh)
         {
             var attributes = mesh.GetVertexAttributes();
-            return attributes.Any(attribute => attribute.attribute == VertexAttribute.TexCoord1);
+            foreach (var attribute in attributes)
+            {
+                if (attribute.attribute == VertexAttribute.TexCoord1)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

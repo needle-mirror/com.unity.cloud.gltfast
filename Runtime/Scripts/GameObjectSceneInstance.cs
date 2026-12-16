@@ -11,7 +11,7 @@ namespace Unity.Cloud.Gltfast
     /// Descriptor of a glTF scene instance
     /// </summary>
     [MovedFrom(true, sourceNamespace: "GLTFast", sourceAssembly: "glTFast")]
-    public class GameObjectSceneInstance
+    public sealed class GameObjectSceneInstance : ISceneInstance
     {
 
         /// <summary>
@@ -27,6 +27,14 @@ namespace Unity.Cloud.Gltfast
         /// Enables controlling and applying materials variants.
         /// </summary>
         public MaterialsVariantsControl MaterialsVariantsControl { get; private set; }
+
+        /// <summary>
+        /// Axis-aligned bounding box of the scene's meshes at instantiation, in the local space of the
+        /// instantiator's parent Transform. Skinned meshes count in bind pose; morph targets and animation are
+        /// not included. Null if the scene has no mesh or <see cref="InstantiationSettings.Mask"/> excludes
+        /// <see cref="ComponentType.Mesh"/>.
+        /// </summary>
+        public Bounds? Bounds { get; private set; }
 
 #if UNITY_ANIMATION
         /// <summary>
@@ -58,6 +66,11 @@ namespace Unity.Cloud.Gltfast
         {
             m_Lights ??= new List<Light>();
             m_Lights.Add(light);
+        }
+
+        internal void SetBounds(Bounds bounds)
+        {
+            Bounds = bounds;
         }
 
         internal void SetMaterialsVariantsControl(MaterialsVariantsControl control)

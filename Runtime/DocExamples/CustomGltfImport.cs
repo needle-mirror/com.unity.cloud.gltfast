@@ -43,7 +43,7 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
         {
             GltfImport m_GltfImport;
 
-            public override void Dispose() { }
+            protected override void Dispose(bool disposing) { }
 
             public override void Inject(GltfImport gltfImport)
             {

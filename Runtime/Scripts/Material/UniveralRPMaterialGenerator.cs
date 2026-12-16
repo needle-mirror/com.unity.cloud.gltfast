@@ -32,7 +32,7 @@ namespace Unity.Cloud.Gltfast.Materials
         const string k_MetallicClearcoatShaderGuid = "c18c97ae1ce021b4980c5d19a54f0d3c";
 #endif
         /// <summary>Name of the shader graph with clearcoat support</summary>
-        public const string MetallicClearcoatShader = "glTF-pbrMetallicRoughness-Clearcoat";
+        public const string MetallicClearcoatShader = "pbrMetallicRoughness-Clearcoat";
 
         static bool s_MetallicClearcoatShaderQueried;
         static Shader s_MetallicClearcoatShader;
@@ -137,15 +137,13 @@ namespace Unity.Cloud.Gltfast.Materials
                     material.EnableKeyword(k_TransmissionKeyword);
                     material.SetFloat(TransmissionFactorProperty, transmission.TransmissionFactor);
                     renderQueue = RenderQueue.Transparent;
-                    if (TrySetTexture(
+                    // TODO: Add transmission texture transform and UV channel support in shader
+                    TrySetTexture(
                         transmission.TransmissionTexture,
                         material,
                         gltf,
                         TransmissionTextureProperty
-                    // TransmissionTextureScaleTransformProperty, // TODO: add support in shader
-                    // TransmissionTextureRotationProperty, // TODO: add support in shader
-                    // TransmissionTextureUVChannelProperty // TODO: add support in shader
-                    )) { }
+                    );
                 }
                 return renderQueue;
             }

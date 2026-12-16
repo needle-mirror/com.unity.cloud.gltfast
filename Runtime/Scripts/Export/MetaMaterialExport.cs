@@ -39,7 +39,7 @@ namespace Unity.Cloud.Gltfast.Export
 
             var name = uMaterial.shader.name;
 #if UNITY_SHADER_GRAPH
-            if (name.StartsWith("Shader Graphs/glTF-"))
+            if (MetaMaterialExportBuiltIn.IsGltfShaderGraph(name))
             {
                 if (!MetaMaterialExportBuiltIn.TryFindMatchingGltfUnlitMaterialExport(name, out materialExport))
                 {

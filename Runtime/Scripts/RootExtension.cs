@@ -3,7 +3,11 @@
 
 using System.IO;
 using Unity.Cloud.Gltfast.Objects;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
+#endif
 using UnityEngine;
 
 namespace Unity.Cloud.Gltfast

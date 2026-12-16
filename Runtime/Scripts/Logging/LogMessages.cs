@@ -274,6 +274,8 @@ namespace Unity.Cloud.Gltfast.Logging
         AccessorAccessFailed,
         /// <summary>Could not create <see cref="Animation"/> component.</summary>
         AnimationComponentFail,
+        /// <summary>Skin was skipped on export, because one of its bones is not part of the export.</summary>
+        SkinJointNotFound,
         /// <summary>A property the glTF specification requires is absent.</summary>
         RequiredPropertyMissing,
         /// <summary>An index does not address an existing element.</summary>
@@ -282,6 +284,10 @@ namespace Unity.Cloud.Gltfast.Logging
         BufferDataForceDisposed,
         /// <summary>Could not provide data of a bufferView.</summary>
         BufferViewAccessFailed,
+        /// <summary>A glTF feature is not supported by the instantiator in use.</summary>
+        InstantiationFeatureUnsupported,
+        /// <summary>The glTF import was disposed before loading finished, so loading stopped.</summary>
+        DisposedDuringLoad,
     }
 
     /// <summary>
@@ -295,10 +301,6 @@ namespace Unity.Cloud.Gltfast.Logging
 
         static readonly Dictionary<LogCode, string> k_FullMessages = new Dictionary<LogCode, string>() {
             { LogCode.AccessorAccessFailed, "Could not provide data for accessor {0}" },
-            { LogCode.BufferDataForceDisposed, "{0} buffer data lease(s) were still open when the glTF import was disposed. Their data is released now; further reads throw." },
-            { LogCode.BufferViewAccessFailed, "Could not provide data for bufferView {0}" },
-            { LogCode.RequiredPropertyMissing, "Required property {0} is missing" },
-            { LogCode.IndexOutOfRange, "Index {1} in property {0} does not address an existing element" },
             { LogCode.AccessorAttributeTypeUnknown, "Unknown accessor type" },
             { LogCode.AccessorInconsistentUsage, "Inconsistent accessor usage {0} != {1}" },
             { LogCode.AccessorsShared, @"glTF file uses certain vertex attributes/accessors across multiple meshes!
@@ -309,14 +311,17 @@ See details in corresponding issue at https://github.com/atteneder/glTFast/issue
             { LogCode.AnimationChannelSamplerInvalid, "Animation channel {0} has invalid sampler id or output" },
             { LogCode.AnimationFormatInvalid, "Invalid animation format {0}" },
             { LogCode.AnimationTargetPathUnsupported, "Unsupported animation target path {0}" },
-            { LogCode.BufferDataUriUnexpectedMimeType, "Buffer {0}: Unexpected mime type {1}" },
             { LogCode.BufferContentUndersized, "Buffer {0} byteLength {1} is greater than actual length {2}" },
+            { LogCode.BufferDataForceDisposed, "{0} buffer data lease(s) were still open when the glTF import was disposed. Their data is released now; further reads throw." },
+            { LogCode.BufferDataUriUnexpectedMimeType, "Buffer {0}: Unexpected mime type {1}" },
             { LogCode.BufferLoadFailed, "Download buffer {1} failed: {0}" },
             { LogCode.BufferMainInvalidType, "Invalid mainBufferType {0}" },
+            { LogCode.BufferViewAccessFailed, "Could not provide data for bufferView {0}" },
             { LogCode.ChunkJsonInvalid, "Invalid JSON chunk" },
             { LogCode.ChunkIncomplete, "Incomplete chunk" },
             { LogCode.ChunkUnknown, "Unknown chunk type {0}" },
             { LogCode.ColorFormatUnsupported, "Unsupported color format {0}" },
+            { LogCode.DisposedDuringLoad, "The glTF import was disposed before loading finished. Loading stopped." },
             { LogCode.Download, "Download URL {1} failed: {0}" },
             { LogCode.EmbedBufferLoadFailed, "Loading embed buffer failed" },
             { LogCode.EmbedImageLoadFailed, "Loading embedded image failed" },
@@ -335,7 +340,9 @@ See details in corresponding issue at https://github.com/atteneder/glTFast/issue
             { LogCode.InconsistentVertexColorUsage, "Potential visual discrepancy due to inconsistent vertex colors usage on mesh {0}" },
             { LogCode.IndexCountInvalid, "Invalid index count {0}" },
             { LogCode.IndexFormatInvalid, "Invalid index format {0}" },
-            { LogCode.JsonParsingFailed, "Parsing JSON failed" },
+            { LogCode.IndexOutOfRange, "Index {1} in property {0} does not address an existing element" },
+            { LogCode.InstantiationFeatureUnsupported, "{0} is not supported by the instantiator in use. Corresponding glTF objects were discarded." },
+            { LogCode.JsonParsingFailed, "Parsing JSON failed: {0}" },
             { LogCode.MaterialTransmissionApprox, "Chance of incorrect materials! glTF transmission is approximated when using built-in render pipeline!" },
             { LogCode.MaterialTransmissionApproxUrp, @"Chance of incorrect materials! glTF transmission
 is approximated. Enable Opaque Texture access in Universal Render Pipeline!" },
@@ -348,8 +355,10 @@ is approximated. Enable Opaque Texture access in Universal Render Pipeline!" },
             { LogCode.PackageMissing, $"{{0}} package needs to be installed in order to support glTF extension {{1}}!\nSee {GltfGlobals.GltfPackageName}/README.md#installing for instructions" },
             { LogCode.PrimitiveModeUnsupported, "Primitive mode {0} is untested" },
             { LogCode.RemapUnsupported, "{0} remap is not fully supported" },
+            { LogCode.RequiredPropertyMissing, "Required property {0} is missing" },
             { LogCode.ShaderMissing, $"Shader \"{{0}}\" is missing. Make sure to include it in the build (see {GltfGlobals.GltfPackageName}/Documentation~/ProjectSetup.md#materials-and-shader-variants )" },
             { LogCode.SkinMissing, "Skin missing" },
+            { LogCode.SkinJointNotFound, "Skip skin on {0}: No node ID for bone transform {1} found!" },
             { LogCode.SparseAccessor, "Sparse Accessor not supported ({0})" },
             { LogCode.StreamError, "Stream error: {0}." },
             { LogCode.TextureDownloadFailed, "Download texture {1} failed: {0}" },

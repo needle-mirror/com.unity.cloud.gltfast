@@ -106,7 +106,7 @@ namespace Unity.Cloud.Gltfast.Export
 
             if (TryGetValue(unityMaterial, MaterialProperty.BaseColor, out Color baseColor))
             {
-                material.PbrMetallicRoughness.BaseColorFactor = baseColor.linear;
+                material.PbrMetallicRoughness.BaseColorFactor = baseColor;
             }
 
             material = HandleMetallicRoughness(gltf, material, unityMaterial);

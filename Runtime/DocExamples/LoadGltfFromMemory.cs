@@ -140,12 +140,9 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
             var gltfImport = new GltfImport();
             await gltfImport.LoadAsync(filePath);
             var instantiator = new GameObjectInstantiator(gltfImport, transform);
-            var success = await gltfImport.InstantiateMainSceneAsync(instantiator);
-            if (success)
+            var sceneInstance = await gltfImport.InstantiateMainSceneAsync(instantiator);
+            if (sceneInstance != null)
             {
-                // Get the SceneInstance to access the instance's properties
-                var sceneInstance = instantiator.SceneInstance;
-
                 // Enable the first imported camera (which are disabled by default)
                 if (sceneInstance.Cameras is { Count: > 0 })
                 {
@@ -162,7 +159,7 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
                 }
 
                 // Play the default (i.e. the first) animation clip
-                var legacyAnimation = instantiator.SceneInstance.LegacyAnimation;
+                var legacyAnimation = sceneInstance.LegacyAnimation;
                 if (legacyAnimation is not null)
                 {
                     legacyAnimation.Play();
@@ -172,38 +169,30 @@ namespace Unity.Cloud.Gltfast.Documentation.Examples
         }
 #endif // UNITY_ANIMATION
 
-        public async Task CustomDeferAgent()
+        public async Task CustomFrameBudget(string[] manyUrls)
         {
-            var manyUrls = new[]
-            {
-                "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/Duck/glTF/Duck.gltf"
-            };
-            #region CustomDeferAgent
-            // Recommended: Use a common defer agent across multiple GltfImport instances!
-            // TimeBudgetPerFrameDeferAgent for a stable frame rate:
-            IDeferAgent deferAgent = gameObject.AddComponent<TimeBudgetPerFrameDeferAgent>();
-            // Or alternatively, UninterruptedDeferAgent for low latency loading:
-            deferAgent = new UninterruptedDeferAgent();
+            #region CustomFrameBudget
+            // All imports share one per-frame budget, FrameBudget.Default.
+            // These imports opt out of it, for the lowest possible latency:
+            var frameBudget = FrameBudget.Unlimited;
 
             var tasks = new List<Task>();
 
             foreach (var url in manyUrls)
             {
-                var gltf = new GltfImport(null, deferAgent);
-                var task = gltf.LoadAsync(url).ContinueWith(
-                    async t =>
-                    {
-                        if (t.Result)
-                        {
-                            await gltf.InstantiateMainSceneAsync(transform);
-                        }
-                    },
-                    TaskScheduler.FromCurrentSynchronizationContext()
-                );
-                tasks.Add(task);
+                var gltf = new GltfImport(frameBudget: frameBudget);
+                tasks.Add(LoadAndInstantiate(gltf, url));
             }
 
             await Task.WhenAll(tasks);
+
+            async Task LoadAndInstantiate(GltfImport gltf, string url)
+            {
+                if (await gltf.LoadAsync(url))
+                {
+                    await gltf.InstantiateMainSceneAsync(transform);
+                }
+            }
             #endregion
         }
     }

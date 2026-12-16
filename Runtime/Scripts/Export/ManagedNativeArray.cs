@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Runtime.InteropServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
-using UnityEngine;
 
 namespace Unity.Cloud.Gltfast.Export
 {
@@ -21,11 +19,7 @@ namespace Unity.Cloud.Gltfast.Export
     {
 
         NativeArray<TOut> m_NativeArray;
-        GCHandle m_BufferHandle;
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-        AtomicSafetyHandle m_SafetyHandle;
-#endif
-        readonly bool m_Pinned;
+        PinnedManagedArray m_Pin;
 
         /// <summary>
         /// Wraps a managed TIn[] in a NativeArray&lt;TOut&gt;without copying memory.
@@ -35,17 +29,14 @@ namespace Unity.Cloud.Gltfast.Export
         {
             if (original != null)
             {
-                m_BufferHandle = GCHandle.Alloc(original, GCHandleType.Pinned);
+                m_Pin.Pin(original);
                 fixed (void* bufferAddress = &original[0])
                 {
                     m_NativeArray = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<TOut>(bufferAddress, original.Length, Allocator.None);
 #if ENABLE_UNITY_COLLECTIONS_CHECKS
-                    m_SafetyHandle = AtomicSafetyHandle.Create();
-                    NativeArrayUnsafeUtility.SetAtomicSafetyHandle(array: ref m_NativeArray, m_SafetyHandle);
+                    NativeArrayUnsafeUtility.SetAtomicSafetyHandle(array: ref m_NativeArray, m_Pin.CreateSafetyHandle());
 #endif
                 }
-
-                m_Pinned = true;
             }
             else
             {
@@ -58,7 +49,7 @@ namespace Unity.Cloud.Gltfast.Export
         /// </summary>
         public NativeArray<TOut> nativeArray => m_NativeArray;
 
-        internal bool IsBufferHandleAllocated => m_BufferHandle.IsAllocated;
+        internal bool IsBufferHandleAllocated => m_Pin.IsAllocated;
 
         /// <summary>
         /// Disposes the managed NativeArray&lt;TOut&gt;.
@@ -78,22 +69,10 @@ namespace Unity.Cloud.Gltfast.Export
         /// or from a finalizer (its value is false).</param>
         void Dispose(bool disposing)
         {
-            // Free the GCHandle on BOTH the dispose and finalizer paths; IsAllocated makes it
-            // idempotent. The AtomicSafetyHandle release stays disposing-only: Release is not
-            // finalizer-thread-safe and CheckDeallocateAndThrow can throw, and a throw escaping a
-            // finalizer terminates the process.
-            if (m_BufferHandle.IsAllocated)
-            {
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-                if (disposing && m_Pinned)
-                {
-                    AtomicSafetyHandle.CheckDeallocateAndThrow(m_SafetyHandle);
-                    AtomicSafetyHandle.Release(m_SafetyHandle);
-                }
-#endif
-                m_BufferHandle.Free();
-                m_BufferHandle = default;
-            }
+            if (disposing)
+                m_Pin.ReleaseSafetyHandle();
+
+            m_Pin.Release();
         }
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Scripting.APIUpdating;
@@ -19,7 +20,63 @@ namespace Unity.Cloud.Gltfast
     public abstract class GltfAssetBase : MonoBehaviour
     {
         [SerializeField]
+        [Tooltip("URL to load the glTF from. Loading local file paths works by prefixing them with \"file://\"")]
+        string url;
+
+        [SerializeField]
+        [Tooltip("Automatically load at start.")]
+        bool loadOnStartup = true;
+
+        [SerializeField]
+        [Tooltip("Override scene to load (-1 loads glTFs default scene)")]
+        int sceneId = -1;
+
+        [SerializeField]
+        [Tooltip("If checked, url is treated as relative StreamingAssets path.")]
+        bool streamingAsset;
+
+        [SerializeField]
         ImportSettings importSettings;
+
+        [SerializeField]
+        InstantiationSettings instantiationSettings;
+
+        /// <summary>
+        /// URL to load the glTF from
+        /// Loading local file paths works by prefixing them with "file://"
+        /// </summary>
+        public string Url
+        {
+            get => url;
+            set => url = value;
+        }
+
+        /// <summary>
+        /// Automatically load at start
+        /// </summary>
+        public bool LoadOnStartup
+        {
+            get => loadOnStartup;
+            set => loadOnStartup = value;
+        }
+
+        /// <summary>
+        /// Scene to load (-1 loads glTFs default scene)
+        /// </summary>
+        public int SceneId
+        {
+            get => sceneId;
+            set => sceneId = value;
+        }
+
+        /// <summary>
+        /// If true, url is treated as relative StreamingAssets path
+        /// </summary>
+        public bool StreamingAsset
+        {
+            get => streamingAsset;
+            set => streamingAsset = value;
+        }
 
         /// <inheritdoc cref="Unity.Cloud.Gltfast.ImportSettings"/>
         public ImportSettings ImportSettings
@@ -27,6 +84,21 @@ namespace Unity.Cloud.Gltfast
             get => importSettings;
             set => importSettings = value;
         }
+
+        /// <inheritdoc cref="Unity.Cloud.Gltfast.InstantiationSettings"/>
+        public InstantiationSettings InstantiationSettings
+        {
+            get => instantiationSettings;
+            set => instantiationSettings = value;
+        }
+
+        /// <summary>
+        /// Final URL, considering all options (like <see cref="StreamingAsset"/>)
+        /// </summary>
+        // ReSharper disable once MemberCanBePrivate.Global
+        public string FullUrl => streamingAsset
+            ? Path.Combine(Application.streamingAssetsPath, url)
+            : url;
 
         /// <summary>
         /// Instance used for loading the glTF's content
@@ -46,40 +118,64 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         public int? CurrentSceneId { get; protected set; }
 
+        /// <summary>
+        /// Called at initialization phase
+        /// </summary>
+        protected virtual async void Start()
+        {
+            if (loadOnStartup && !string.IsNullOrEmpty(url))
+            {
+                await LoadAsync(FullUrl);
+            }
+        }
+
         [Obsolete("Load has been renamed to LoadAsync. (UnityUpgradable) -> LoadAsync(*)", true)]
         public Task<bool> Load(
             string gltfUrl,
             IDownloadProvider downloadProvider = null,
-            IDeferAgent deferAgent = null,
+            FrameBudget? frameBudget = null,
             IMaterialGenerator materialGenerator = null,
             ICodeLogger logger = null
             )
-            => LoadAsync(gltfUrl, downloadProvider, deferAgent, materialGenerator, logger);
+            => LoadAsync(gltfUrl, downloadProvider, frameBudget, materialGenerator, logger);
 
         /// <summary>
-        /// Method for manual loading with custom <see cref="IDownloadProvider"/> and <see cref="IDeferAgent"/>.
+        /// Method for manual loading with custom <see cref="IDownloadProvider"/> and <see cref="FrameBudget"/>.
+        /// After loading, it instantiates the scene <see cref="SceneId"/> refers to, or the main scene if that is
+        /// negative.
         /// </summary>
         /// <param name="gltfUrl">URL of the glTF file.</param>
         /// <param name="downloadProvider">Download Provider for custom loading (e.g. caching or HTTP authorization)</param>
-        /// <param name="deferAgent">Defer Agent takes care of interrupting the
-        /// loading procedure in order to keep the frame rate responsive.</param>
+        /// <param name="frameBudget">Main-thread time the loading may spend per frame, to keep the frame rate
+        /// responsive. Null follows <see cref="FrameBudget.Default"/>.</param>
         /// <param name="materialGenerator">Used to convert glTF materials to <see cref="Material"/> instances</param>
-        /// <param name="logger">Custom logger for reporting messages. Default behavior is inherited from the <see cref="Unity.Cloud.Gltfast.GltfImport(Unity.Cloud.Gltfast.Loading.IDownloadProvider, Unity.Cloud.Gltfast.IDeferAgent, Unity.Cloud.Gltfast.Materials.IMaterialGenerator, Unity.Cloud.Gltfast.Logging.ICodeLogger)"/> constructor that this method forwards to.</param>
-        /// <returns>Async Task that loads the glTF's contents</returns>
+        /// <param name="logger">Custom logger for reporting messages. Default behavior is inherited from the <see cref="Unity.Cloud.Gltfast.GltfImport(Unity.Cloud.Gltfast.Loading.IDownloadProvider, System.Nullable{Unity.Cloud.Gltfast.FrameBudget}, Unity.Cloud.Gltfast.Materials.IMaterialGenerator, Unity.Cloud.Gltfast.Logging.ICodeLogger)"/> constructor that this method forwards to.</param>
+        /// <returns>True if both loading and instantiation succeeded, which includes a glTF that defines no main
+        /// scene while <see cref="SceneId"/> is negative.</returns>
         public virtual async Task<bool> LoadAsync(
             string gltfUrl,
             IDownloadProvider downloadProvider = null,
-            IDeferAgent deferAgent = null,
+            FrameBudget? frameBudget = null,
             IMaterialGenerator materialGenerator = null,
             ICodeLogger logger = null
             )
         {
-            Importer = new GltfImport(downloadProvider, deferAgent, materialGenerator, logger);
-            return await Importer.LoadAsync(gltfUrl, importSettings);
+            logger ??= ConsoleLogger.Instance;
+            Importer = new GltfImport(downloadProvider, frameBudget, materialGenerator, logger);
+            var success = await Importer.LoadAsync(gltfUrl, importSettings);
+            if (success)
+            {
+                await Importer.Deferrer.YieldAsync();
+                var sceneInstance = sceneId >= 0
+                    ? await InstantiateSceneAsync(sceneId, logger)
+                    : await InstantiateAsync(logger);
+                success = sceneInstance != null || (sceneId < 0 && LoadedWithoutMainScene);
+            }
+            return success;
         }
 
         [Obsolete("Instantiate has been renamed to InstantiateAsync. (UnityUpgradable) -> InstantiateAsync(*)", true)]
-        public Task<bool> Instantiate(ICodeLogger logger = null)
+        public Task<ISceneInstance> Instantiate(ICodeLogger logger = null)
         {
             return InstantiateAsync(logger);
         }
@@ -88,20 +184,32 @@ namespace Unity.Cloud.Gltfast
         /// Creates an instance of the main scene
         /// </summary>
         /// <param name="logger">Custom logger for reporting messages. Defaults to the shared <see cref="Unity.Cloud.Gltfast.Logging.ConsoleLogger.Instance"/> (writes to Unity's Console) when <c>null</c> is passed. Pass <see cref="Unity.Cloud.Gltfast.Logging.NullLogger.Instance"/> (or <c>new NullLogger()</c>) to suppress all output.</param>
-        /// <returns>True if instantiation was successful.</returns>
+        /// <returns>The instantiated scene, or null if nothing was instantiated.</returns>
         // ReSharper disable once MemberCanBeProtected.Global
-        public async Task<bool> InstantiateAsync(ICodeLogger logger = null)
+        public async Task<ISceneInstance> InstantiateAsync(ICodeLogger logger = null)
         {
-            if (Importer == null) return false;
+            if (Importer == null) return null;
+            if (LoadedWithoutMainScene)
+            {
+                CurrentSceneId = Importer.DefaultSceneIndex;
+                PostInstantiation(null, true);
+                return null;
+            }
             logger ??= ConsoleLogger.Instance;
             var instantiator = GetDefaultInstantiator(logger);
-            var success = await Importer.InstantiateMainSceneAsync(instantiator);
-            PostInstantiation(instantiator, success);
-            return success;
+            if (instantiator == null)
+            {
+                logger.Error($"{GetType().Name}.{nameof(GetDefaultInstantiator)} returned null.");
+                return null;
+            }
+            var sceneInstance = await Importer.InstantiateMainSceneAsync(instantiator);
+            CurrentSceneId = sceneInstance != null ? Importer.DefaultSceneIndex : null;
+            PostInstantiation(sceneInstance, sceneInstance != null);
+            return sceneInstance;
         }
 
         [Obsolete("InstantiateScene has been renamed to InstantiateSceneAsync. (UnityUpgradable) -> InstantiateSceneAsync(*)", true)]
-        public Task<bool> InstantiateScene(int sceneIndex, ICodeLogger logger = null)
+        public Task<ISceneInstance> InstantiateScene(int sceneIndex, ICodeLogger logger = null)
             => InstantiateSceneAsync(sceneIndex, logger);
 
         /// <summary>
@@ -109,33 +217,22 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         /// <param name="sceneIndex">Index of the scene to be instantiated</param>
         /// <param name="logger">Custom logger for reporting messages. Defaults to the shared <see cref="Unity.Cloud.Gltfast.Logging.ConsoleLogger.Instance"/> (writes to Unity's Console) when <c>null</c> is passed. Pass <see cref="Unity.Cloud.Gltfast.Logging.NullLogger.Instance"/> (or <c>new NullLogger()</c>) to suppress all output.</param>
-        /// <returns>True if instantiation was successful.</returns>
-        public virtual async Task<bool> InstantiateSceneAsync(int sceneIndex, ICodeLogger logger = null)
+        /// <returns>The instantiated scene, or null if nothing was instantiated.</returns>
+        /// <remarks>An override that does not call a base overload has to set <see cref="CurrentSceneId"/> and then call <see cref="PostInstantiation"/> itself.</remarks>
+        public virtual async Task<ISceneInstance> InstantiateSceneAsync(int sceneIndex, ICodeLogger logger = null)
         {
-            if (Importer == null) return false;
+            if (Importer == null) return null;
             logger ??= ConsoleLogger.Instance;
             var instantiator = GetDefaultInstantiator(logger);
-            var success = await Importer.InstantiateSceneAsync(instantiator, sceneIndex);
-            PostInstantiation(instantiator, success);
-            return success;
-        }
-
-        [Obsolete("InstantiateScene has been renamed to InstantiateSceneAsync. (UnityUpgradable) -> InstantiateSceneAsync(*)", true)]
-        protected Task<bool> InstantiateScene(int sceneIndex, GameObjectInstantiator instantiator)
-            => InstantiateSceneAsync(sceneIndex, instantiator);
-
-        /// <summary>
-        /// Creates an instance of the scene specified by the scene index.
-        /// </summary>
-        /// <param name="sceneIndex">Index of the scene to be instantiated</param>
-        /// <param name="instantiator">Receives scene construction calls</param>
-        /// <returns>True if instantiation was successful.</returns>
-        protected async Task<bool> InstantiateSceneAsync(int sceneIndex, GameObjectInstantiator instantiator)
-        {
-            if (Importer == null) return false;
-            var success = await Importer.InstantiateSceneAsync(instantiator, sceneIndex);
-            PostInstantiation(instantiator, success);
-            return success;
+            if (instantiator == null)
+            {
+                logger.Error($"{GetType().Name}.{nameof(GetDefaultInstantiator)} returned null.");
+                return null;
+            }
+            var sceneInstance = await Importer.InstantiateSceneAsync(instantiator, sceneIndex);
+            CurrentSceneId = sceneInstance != null ? sceneIndex : null;
+            PostInstantiation(sceneInstance, sceneInstance != null);
+            return sceneInstance;
         }
 
         /// <summary>
@@ -184,17 +281,25 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         /// <param name="logger">Custom logger to use with the instantiator</param>
         /// <returns>Default instantiator instance</returns>
-        protected abstract IInstantiator GetDefaultInstantiator(ICodeLogger logger);
+        protected abstract IInstantiator<ISceneInstance> GetDefaultInstantiator(ICodeLogger logger);
+
+        /// <summary>
+        /// True when the glTF loaded successfully but defines no main scene, which per glTF specification
+        /// instantiates nothing and is not an error.
+        /// </summary>
+        // DefaultSceneIndex additionally rejects a negative index, so it disagrees with this on
+        // `"scene": -1` — an invalid index that GltfImport treats as an error, not an empty scene.
+        protected bool LoadedWithoutMainScene =>
+            Importer != null && Importer.LoadingDone
+            && !Importer.LoadingError && !Importer.Root.Scene.HasValue;
 
         /// <summary>
         /// Callback that is called after instantiation
         /// </summary>
-        /// <param name="instantiator">instantiator that was used</param>
-        /// <param name="success">True if instantiation was successful, false otherwise</param>
-        protected virtual void PostInstantiation(IInstantiator instantiator, bool success)
-        {
-            CurrentSceneId = success ? Importer.DefaultSceneIndex : null;
-        }
+        /// <param name="sceneInstance">The instantiated scene, or null if nothing was instantiated.</param>
+        /// <param name="success">True if instantiation was successful, including a glTF that defines no main scene</param>
+        /// <remarks><see cref="CurrentSceneId"/> already reports the instantiated scene when this is called.</remarks>
+        protected virtual void PostInstantiation(ISceneInstance sceneInstance, bool success) { }
 
         /// <summary>
         /// Releases previously allocated resources.

@@ -241,6 +241,13 @@ namespace Unity.Cloud.Gltfast
         {
             var request = m_Context.DownloadProvider.RequestAsync(uri);
             var download = await request;
+            if (m_Buffers == null)
+            {
+                // The load ended without waiting for this download and released the store.
+                download.Dispose();
+                return false;
+            }
+
             if (download.Success)
             {
                 Profiler.BeginSample("GetData");
@@ -261,6 +268,7 @@ namespace Unity.Cloud.Gltfast
             }
 
             Logger?.Error(LogCode.BufferLoadFailed, download.Error, index.ToString());
+            download.Dispose();
             return false;
         }
 
@@ -274,62 +282,121 @@ namespace Unity.Cloud.Gltfast
             return GltfIndex.TryGetElement(m_Root.Accessors, index, out var accessor) ? accessor : null;
         }
 
-        /// <summary>
-        /// Get glTF accessor and its raw data
-        /// </summary>
-        /// <param name="index">glTF accessor index</param>
-        /// <param name="accessor">De-serialized glTF accessor</param>
-        /// <param name="data">Pointer to accessor's data in memory</param>
-        /// <param name="byteStride">Element byte stride</param>
-        public unsafe void GetAccessorAndData(
-            int index, out Accessor accessor, out void* data, out int? byteStride)
+        public unsafe BufferAccessStatus TryGetAccessorPointer(
+            Accessor accessor, int componentCount, out void* data, out int byteStride)
         {
-            if (!GltfIndex.TryGetElement(m_Root.Accessors, index, out accessor)
-                || !GltfIndex.TryGetIndex(accessor.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex))
+            data = null;
+            byteStride = 0;
+            if (accessor == null
+                || !GltfIndex.TryGetIndex(accessor.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex)
+                || !TryGetBufferViewObject(bufferViewIndex, out var bufferView))
             {
-                data = null;
-                byteStride = 0;
-                return;
+                return BufferAccessStatus.ObjectIndexOutOfRange;
             }
-            TryGetBufferViewPointer(bufferViewIndex, accessor.ByteOffset, out data, out byteStride);
+            var componentByteSize = GetComponentByteSize(accessor.ComponentType);
+            if (componentByteSize == 0 || componentCount <= 0)
+            {
+                return BufferAccessStatus.TypeMismatch;
+            }
+            if (accessor.Count < 0)
+            {
+                return BufferAccessStatus.DataIndexOutOfRange;
+            }
+            var elementByteSize = componentCount * componentByteSize;
+            byteStride = ResolveByteStride(bufferView.ByteStride, elementByteSize);
+            return TryGetBufferViewPointer(
+                bufferViewIndex,
+                bufferView,
+                accessor.ByteOffset,
+                GetByteLength(accessor.Count, byteStride, elementByteSize),
+                out data);
         }
 
-        /// <summary>
-        /// Get sparse indices raw data
-        /// </summary>
-        /// <param name="sparseIndices">glTF sparse indices accessor</param>
-        /// <param name="data">Pointer to accessor's data in memory</param>
-        public unsafe void GetAccessorSparseIndices(AccessorSparseIndices sparseIndices, out void* data)
+        public unsafe BufferAccessStatus GetAccessorSparseIndices(
+            Accessor accessor, out void* data, out long? outOfRangeIndex)
         {
-            if (!GltfIndex.TryGetIndex(sparseIndices.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex))
+            data = null;
+            outOfRangeIndex = null;
+            var sparse = accessor.Sparse;
+            var indices = sparse?.Indices;
+            if (indices == null
+                || !GltfIndex.TryGetIndex(indices.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex)
+                || !TryGetBufferViewObject(bufferViewIndex, out var bufferView))
             {
-                Logger?.Error(
-                    sparseIndices.BufferView.HasValue ? LogCode.IndexOutOfRange : LogCode.RequiredPropertyMissing,
-                    "accessor.sparse.indices.bufferView",
-                    GltfIndex.Describe(sparseIndices.BufferView));
-                data = null;
-                return;
+                return BufferAccessStatus.ObjectIndexOutOfRange;
             }
-            TryGetBufferViewPointer(bufferViewIndex, sparseIndices.ByteOffset, out data, out _);
+            var indexByteSize = indices.ComponentType switch
+            {
+                AccessorDataType.UnsignedByte or AccessorDataType.Byte => 1,
+                AccessorDataType.UnsignedShort or AccessorDataType.Short => 2,
+                AccessorDataType.UnsignedInt => 4,
+                _ => 0
+            };
+            if (indexByteSize == 0)
+            {
+                return BufferAccessStatus.TypeMismatch;
+            }
+            if (sparse.Count < 0)
+            {
+                return BufferAccessStatus.DataIndexOutOfRange;
+            }
+            var status = TryGetBufferViewPointer(
+                bufferViewIndex,
+                bufferView,
+                indices.ByteOffset,
+                (long)sparse.Count * indexByteSize,
+                out var indexData);
+            if (status != BufferAccessStatus.Success)
+            {
+                return status;
+            }
+            for (var i = 0; i < sparse.Count; i++)
+            {
+                long index = indices.ComponentType switch
+                {
+                    AccessorDataType.UnsignedByte => ((byte*)indexData)[i],
+                    AccessorDataType.Byte => ((sbyte*)indexData)[i],
+                    AccessorDataType.UnsignedShort => ((ushort*)indexData)[i],
+                    AccessorDataType.Short => ((short*)indexData)[i],
+                    _ => ((uint*)indexData)[i]
+                };
+                if (index < 0 || index >= accessor.Count)
+                {
+                    outOfRangeIndex = index;
+                    return BufferAccessStatus.DataIndexOutOfRange;
+                }
+            }
+            data = indexData;
+            return BufferAccessStatus.Success;
         }
 
-        /// <summary>
-        /// Get sparse value raw data
-        /// </summary>
-        /// <param name="sparseValues">glTF sparse values accessor</param>
-        /// <param name="data">Pointer to accessor's data in memory</param>
-        public unsafe void GetAccessorSparseValues(AccessorSparseValues sparseValues, out void* data)
+        public unsafe BufferAccessStatus GetAccessorSparseValues(
+            Accessor accessor, int componentCount, out void* data)
         {
-            if (!GltfIndex.TryGetIndex(sparseValues.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex))
+            data = null;
+            var sparse = accessor.Sparse;
+            var values = sparse?.Values;
+            if (values == null
+                || !GltfIndex.TryGetIndex(values.BufferView, m_Root.BufferViews?.Count ?? 0, out var bufferViewIndex)
+                || !TryGetBufferViewObject(bufferViewIndex, out var bufferView))
             {
-                Logger?.Error(
-                    sparseValues.BufferView.HasValue ? LogCode.IndexOutOfRange : LogCode.RequiredPropertyMissing,
-                    "accessor.sparse.values.bufferView",
-                    GltfIndex.Describe(sparseValues.BufferView));
-                data = null;
-                return;
+                return BufferAccessStatus.ObjectIndexOutOfRange;
             }
-            TryGetBufferViewPointer(bufferViewIndex, sparseValues.ByteOffset, out data, out _);
+            var componentByteSize = GetComponentByteSize(accessor.ComponentType);
+            if (componentByteSize == 0 || componentCount <= 0)
+            {
+                return BufferAccessStatus.TypeMismatch;
+            }
+            if (sparse.Count < 0)
+            {
+                return BufferAccessStatus.DataIndexOutOfRange;
+            }
+            return TryGetBufferViewPointer(
+                bufferViewIndex,
+                bufferView,
+                values.ByteOffset,
+                (long)sparse.Count * componentCount * componentByteSize,
+                out data);
         }
 
         public ReadOnlyNativeArray<byte> GetBuffer(int index)
@@ -354,7 +421,7 @@ namespace Unity.Cloud.Gltfast
 #if MESHOPT_IS_ENABLED
             if (bufferView.Extensions?.ExtMeshoptCompression != null)
             {
-                byteStride = bufferView.Extensions.ExtMeshoptCompression.ByteStride;
+                byteStride = bufferView.ByteStride;
                 if (!TryGetMeshoptBufferView(bufferViewIndex, out var entireBuffer))
                 {
                     return BufferAccessStatus.BufferUnavailable;
@@ -428,18 +495,14 @@ namespace Unity.Cloud.Gltfast
                 return BufferAccessStatus.ObjectIndexOutOfRange;
             }
 #if MESHOPT_IS_ENABLED
-            var meshopt = bufferView.Extensions?.ExtMeshoptCompression;
-            if (meshopt != null)
+            if (bufferView.Extensions?.ExtMeshoptCompression != null)
             {
                 if (!TryGetMeshoptBufferView(bufferViewIndex, out var fullSlice))
                 {
                     return BufferAccessStatus.BufferUnavailable;
                 }
                 var meshoptElementByteSize = UnsafeUtility.SizeOf<T>();
-                // The decoded buffer is laid out at the extension's stride, so the same tight
-                // packing requirement applies as for an uncompressed buffer view.
-                var meshoptStride = bufferView.ByteStride ?? meshopt.ByteStride;
-                if (meshoptStride.HasValue && meshoptStride.Value != meshoptElementByteSize)
+                if (ResolveByteStride(bufferView.ByteStride, meshoptElementByteSize) != meshoptElementByteSize)
                 {
                     return BufferAccessStatus.StridedUnsupported;
                 }
@@ -479,7 +542,7 @@ namespace Unity.Cloud.Gltfast
             }
             var elementByteSize = UnsafeUtility.SizeOf<T>();
             // A contiguous reinterpret only describes the data when it is tightly packed.
-            if (bufferView.ByteStride.HasValue && bufferView.ByteStride.Value != elementByteSize)
+            if (ResolveByteStride(bufferView.ByteStride, elementByteSize) != elementByteSize)
             {
                 return BufferAccessStatus.StridedUnsupported;
             }
@@ -510,24 +573,19 @@ namespace Unity.Cloud.Gltfast
                 return BufferAccessStatus.ObjectIndexOutOfRange;
             }
 #if MESHOPT_IS_ENABLED
-            var meshopt = bufferView.Extensions?.ExtMeshoptCompression;
-            if (meshopt != null)
+            if (bufferView.Extensions?.ExtMeshoptCompression != null)
             {
                 if (!TryGetMeshoptBufferView(bufferViewIndex, out var fullSlice))
                 {
                     return BufferAccessStatus.BufferUnavailable;
                 }
                 var elementByteSize = UnsafeUtility.SizeOf<T>();
-                // The decoded buffer is laid out at the extension's stride; the parent buffer
-                // view's stride is optional for meshopt compressed buffer views.
-                var meshoptByteStride = bufferView.ByteStride ?? meshopt.ByteStride ?? elementByteSize;
+                var meshoptByteStride = ResolveByteStride(bufferView.ByteStride, elementByteSize);
                 if (offset < 0 || count < 0 || meshoptByteStride < elementByteSize)
                 {
                     return BufferAccessStatus.DataIndexOutOfRange;
                 }
-                var meshoptByteLength = count == 0
-                    ? 0L
-                    : (long)(count - 1) * meshoptByteStride + elementByteSize;
+                var meshoptByteLength = GetByteLength(count, meshoptByteStride, elementByteSize);
                 if (offset + meshoptByteLength > fullSlice.Length)
                 {
                     return BufferAccessStatus.DataIndexOutOfRange;
@@ -567,14 +625,12 @@ namespace Unity.Cloud.Gltfast
                 return BufferAccessStatus.DataIndexOutOfRange;
             }
             var elementByteSize = UnsafeUtility.SizeOf<T>();
-            var byteStride = bufferView.ByteStride ?? elementByteSize;
+            var byteStride = ResolveByteStride(bufferView.ByteStride, elementByteSize);
             if (byteStride < elementByteSize)
             {
                 return BufferAccessStatus.DataIndexOutOfRange;
             }
-            // The final element occupies elementByteSize bytes rather than a full stride, so a
-            // spec conforming buffer view may end before offset + count * byteStride.
-            var byteLength = count == 0 ? 0L : (long)(count - 1) * byteStride + elementByteSize;
+            var byteLength = GetByteLength(count, byteStride, elementByteSize);
             if (offset + byteLength > bufferView.ByteLength)
             {
                 return BufferAccessStatus.DataIndexOutOfRange;
@@ -588,45 +644,64 @@ namespace Unity.Cloud.Gltfast
             return BufferAccessStatus.Success;
         }
 
-        /// <summary>
-        /// Resolves a buffer view (meshopt-aware) to a pointer into buffer memory.
-        /// </summary>
-        public unsafe bool TryGetBufferViewPointer(
+        unsafe BufferAccessStatus TryGetBufferViewPointer(
             int bufferViewIndex,
+            BufferView bufferView,
             int byteOffset,
-            out void* data,
-            out int? byteStride
+            long byteLength,
+            out void* data
             )
         {
             data = null;
-            byteStride = null;
-            if (!TryGetBufferViewObject(bufferViewIndex, out var bufferView))
-            {
-                return false;
-            }
 #if MESHOPT_IS_ENABLED
-            var meshopt = bufferView.Extensions?.ExtMeshoptCompression;
-            if (meshopt != null)
+            if (bufferView.Extensions?.ExtMeshoptCompression != null)
             {
-                byteStride = meshopt.ByteStride;
-                if (!TryGetMeshoptBufferView(bufferViewIndex, out var meshoptBuffer)
-                    || byteOffset < 0
-                    || byteOffset > meshoptBuffer.Length)
+                if (!TryGetMeshoptBufferView(bufferViewIndex, out var meshoptBuffer))
                 {
-                    return false;
+                    return BufferAccessStatus.BufferUnavailable;
+                }
+                if (byteOffset < 0 || byteLength < 0 || byteOffset + byteLength > meshoptBuffer.Length)
+                {
+                    return BufferAccessStatus.DataIndexOutOfRange;
                 }
                 data = (byte*)meshoptBuffer.GetUnsafeReadOnlyPtr() + byteOffset;
-                return true;
+                return BufferAccessStatus.Success;
             }
 #endif
-            byteStride = bufferView.ByteStride;
-            if (TryResolveRange(bufferView, byteOffset, 0, out var bufferIndex, out var start)
-                != BufferAccessStatus.Success)
+            if (byteOffset + byteLength > bufferView.ByteLength)
             {
-                return false;
+                return BufferAccessStatus.DataIndexOutOfRange;
+            }
+            var status = TryResolveRange(bufferView, byteOffset, byteLength, out var bufferIndex, out var start);
+            if (status != BufferAccessStatus.Success)
+            {
+                return status;
             }
             data = (byte*)m_Buffers[bufferIndex].GetUnsafeReadOnlyPtr() + start;
-            return true;
+            return BufferAccessStatus.Success;
+        }
+
+        // The final element occupies elementByteSize bytes rather than a full stride, so a
+        // spec conforming buffer view may end before offset + count * byteStride.
+        static long GetByteLength(int count, int byteStride, int elementByteSize)
+        {
+            return count == 0 ? 0L : (long)(count - 1) * byteStride + elementByteSize;
+        }
+
+        static int ResolveByteStride(int? byteStride, int elementByteSize)
+        {
+            return byteStride is > 0 ? byteStride.Value : elementByteSize;
+        }
+
+        static int GetComponentByteSize(AccessorDataType componentType)
+        {
+            return componentType switch
+            {
+                AccessorDataType.Byte or AccessorDataType.UnsignedByte => 1,
+                AccessorDataType.Short or AccessorDataType.UnsignedShort => 2,
+                AccessorDataType.Float or AccessorDataType.UnsignedInt => 4,
+                _ => 0
+            };
         }
 
         public async ValueTask<NativeArray<byte>.ReadOnly> GetBufferViewAsync(
@@ -747,7 +822,8 @@ namespace Unity.Cloud.Gltfast
                         var byteStride = meshopt.ByteStride.Value;
                         if (byteStride <= 0
                             || meshopt.Count <= 0
-                            || (long)meshopt.Count * byteStride > int.MaxValue)
+                            || (long)meshopt.Count * byteStride != bufferView.ByteLength
+                            || (bufferView.ByteStride is > 0 && bufferView.ByteStride != byteStride))
                         {
                             Logger?.Error(LogCode.BufferViewAccessFailed, i.ToString());
                             continue;
@@ -788,11 +864,7 @@ namespace Unity.Cloud.Gltfast
             var success = true;
             if (m_MeshoptBufferViews != null)
             {
-                while (!m_MeshoptJobHandle.IsCompleted)
-                {
-                    await Task.Yield();
-                }
-                m_MeshoptJobHandle.Complete();
+                await m_Context.Deferrer.WaitAsync(m_MeshoptJobHandle);
 
                 foreach (var returnValue in m_MeshoptReturnValues)
                 {

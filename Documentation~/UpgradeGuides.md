@@ -20,6 +20,34 @@ You can do this by manually editing the URL in the [project manifest][ProjectMan
 
 ## Upgrade to 7.0
 
+### `ImportAddonInstance` disposal
+
+`ImportAddonInstance` implements the full dispose pattern, so `Dispose()` is no longer the method an add-on overrides. Override `Dispose(bool disposing)` instead; the base class calls it and suppresses finalization.
+
+```csharp
+// Before
+public override void Dispose()
+{
+    m_Texture?.Dispose();
+}
+
+// After
+protected override void Dispose(bool disposing)
+{
+    if (disposing)
+    {
+        m_Texture?.Dispose();
+        m_Texture = null;
+    }
+}
+```
+
+`Dispose(bool)` is abstract, so every add-on has to override it, and the compiler reports both halves of the change. `Dispose()` stays public: nothing that *calls* `Dispose()` on an add-on changes.
+
+A second `Dispose()` has to be a no-op rather than a throw. Clearing each resource as you release it, as above, is what gives you that.
+
+`ImportAddonInstance` has no finalizer, so `disposing` is `false` only when an add-on adds one of its own; on that path release unmanaged resources only.
+
 ### Assembly and namespace rename
 
 All assemblies and the root namespace were renamed to follow the [.NET Framework Design Guidelines][NamingGuidelines] and Unity's [assembly definition naming conventions][AsmdefNaming]. The runtime assembly is now `Unity.Cloud.Gltfast` (was `glTFast`) and the root namespace is `Unity.Cloud.Gltfast` (was `GLTFast`). Sub-assemblies and namespaces follow suit (for example `glTFast.Export`/`GLTFast.Export` ⇒ `Unity.Cloud.Gltfast.Export`).
@@ -94,6 +122,32 @@ The symptom of a missing reference is a generic "type or namespace could not be 
 
 [PredefinedAssemblies]: https://docs.unity3d.com/Manual/script-compile-order-folders.html
 
+### Built-in `System.Text.Json` on Unity 6000.7 and newer
+
+On Unity 6000.7 and newer, glTFast compiles against the `System.Text.Json` the Editor brings. Its copy, `Unity.Cloud.Gltfast.Text.Json`, is no longer referenced there, so code that names the copy's namespaces fails with "type or namespace could not be found" (`CS0246`). Below 6000.7 nothing changes.
+
+Your code names them if it has any of these:
+
+- `[JsonConverter]`, `[JsonPropertyName]` or similar attributes on your own glTF extension types.
+- Your own `JsonSerializerContext`.
+- `TryGetValue<JsonElement>` on extras or extension containers.
+
+Name `System.Text.Json` instead. Code that must also compile below 6000.7 puts those `using` lines in an `#if` block:
+
+```csharp
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+using System.Text.Json.Serialization;
+#else
+using Unity.Cloud.Gltfast.Text.Json;
+using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
+```
+
+A precompiled assembly that names either library works only on the side of 6000.7 it was built for.
+
+Code that subclasses [EnumOrRawValueConverter&lt;TEnum&gt;](xref:Unity.Cloud.Gltfast.Objects.EnumOrRawValueConverter`1) or uses [EnumOrRawValue&lt;TEnum&gt;](xref:Unity.Cloud.Gltfast.Objects.EnumOrRawValue`1) without naming JSON types needs no change.
+
 ### Newtonsoft assembly removal
 
 The `Unity.Cloud.Gltfast.Newtonsoft` assembly (previously `GLTFast.Newtonsoft`) will be removed when 7.0 leaves the experimental phase. Migrate to the main `Unity.Cloud.Gltfast` assembly now to avoid breakage at that cutover.
@@ -165,6 +219,25 @@ This covers both a value that does not fit `T` and a `T` that cannot be deserial
 
 [Value.TryGetValue&lt;T&gt;(out T)](xref:Unity.Cloud.Gltfast.Objects.Value.TryGetValue*), used to convert a whole non-object `extras`, behaves the same way.
 
+### `IDeferAgent` replaced by `FrameBudget`
+
+Deferring main-thread work to later frames is no longer delegated to a pluggable `IDeferAgent`. glTFast schedules it itself, and every import, instantiation and export shares one [FrameBudget](xref:Unity.Cloud.Gltfast.FrameBudget) window per frame. Parameters and properties that took an `IDeferAgent` take a nullable `FrameBudget` instead; `null` follows [FrameBudget.Default](xref:Unity.Cloud.Gltfast.FrameBudget.Default).
+
+| Before | After |
+|--------|-------|
+| `new GltfImport(deferAgent: new UninterruptedDeferAgent())` | `new GltfImport(frameBudget: FrameBudget.Unlimited)` |
+| `new GltfImport(deferAgent: timeBudgetPerFrameDeferAgent)` | `new GltfImport()`, or `new GltfImport(frameBudget: FrameBudget.FromTargetFrameTime(fraction))` for a non-default fraction |
+| `GltfImport.SetDefaultDeferAgent(agent)` / `UnsetDefaultDeferAgent(agent)` | `FrameBudget.Default = …` |
+| `TimeBudgetPerFrameDeferAgent.SetFrameBudget(.3f)` (fraction of target frame time) | `FrameBudget.FromTargetFrameTime(.3f)` |
+| `GltfAsset.LoadAsync(url, downloadProvider, deferAgent, …)` | `GltfAsset.LoadAsync(url, downloadProvider, frameBudget, …)` |
+| `new GltfWriter(settings, deferAgent, logger)` / `new GameObjectExport(…, deferAgent, …)` | `…frameBudget…` |
+| The `glTF-StableFramerate` / `glTF-FastestLoading` prefabs, or a `TimeBudgetPerFrameDeferAgent` / `UninterruptedDefaultDeferAgent` component | Set `FrameBudget.Default` from one of your own scripts |
+| `GltfImport.DeferAgent` | none |
+
+A custom `IDeferAgent` has no direct replacement. If it switched between fast loading and a stable frame rate, set `FrameBudget.Default` instead; the change takes effect immediately, including for operations already running.
+
+Exports stay unlimited by default. Pass a budget to spread one over multiple frames.
+
 ### Async methods carry an `Async` suffix
 
 Asynchronous (`Task`-returning) methods were renamed to end in `Async`, per the .NET naming convention.
@@ -178,27 +251,29 @@ Rewritten for you:
 |--------|-------|
 | `GltfImport.Load` (all overloads) | `GltfImport.LoadAsync` |
 | `GltfImport.LoadFile` / `.LoadStream` / `.LoadGltfJson` | `…LoadFileAsync` / `…LoadStreamAsync` / `…LoadGltfJsonAsync` |
-| `GltfAssetBase.Load` / `.Instantiate` / `.InstantiateScene`, and the same calls on `GltfAsset`, `GltfBoundsAsset` and `GltfEntityAsset` | `…LoadAsync` / `…InstantiateAsync` / `…InstantiateSceneAsync` |
+| `GltfAssetBase.Load` / `.Instantiate` / `.InstantiateScene`, and the same calls on `GltfAsset` and `GltfEntityAsset` | `…LoadAsync` / `…InstantiateAsync` / `…InstantiateSceneAsync` |
 | `GameObjectExport.SaveToFileAndDispose` / `.SaveToStreamAndDispose` | `…SaveToFileAndDisposeAsync` / `…SaveToStreamAndDisposeAsync` |
 | `GltfWriter.SaveToFileAndDispose` / `.SaveToStreamAndDispose` | `…SaveToFileAndDisposeAsync` / `…SaveToStreamAndDisposeAsync` |
 | `DefaultDownloadProvider` / `CustomHeaderDownloadProvider` `Request` / `.RequestTexture` | `…RequestAsync` / `…RequestTextureAsync` |
-| `TimeBudgetPerFrameDeferAgent` / `UninterruptedDeferAgent` `BreakPoint` | `…BreakPointAsync` |
 
 Rename by hand:
 
 | Before | After | Why not automatic |
 |--------|-------|-------------------|
-| `IDeferAgent.BreakPoint` | `IDeferAgent.BreakPointAsync` | interface member |
 | `IDownloadProvider.Request` / `.RequestTexture` | `…RequestAsync` / `…RequestTextureAsync` | interface member |
 | `IGltfWritable.SaveToFileAndDispose` / `.SaveToStreamAndDispose` | `…SaveToFileAndDisposeAsync` / `…SaveToStreamAndDisposeAsync` | interface member |
-| `ITextureImageLoader.LoadImage` | `ITextureImageLoader.LoadImageAsync` | interface member |
-| Your `override` of `GltfAssetBase.Load` or `.InstantiateScene` (including one that overrides `GltfAsset`, `GltfBoundsAsset` or `GltfEntityAsset`) | same name with `Async` | the updater rewrites call sites, never a declaration |
+| `ITextureImageLoader.LoadImage` | `ITextureImageLoader.LoadImageAsync(NativeArray<byte>.ReadOnly, ImageLoadSettings, CancellationToken)` | interface member |
+| Your `override` of `GltfAssetBase.Load` or `.InstantiateScene` (including one that overrides `GltfAsset` or `GltfEntityAsset`) | same name with `Async` | the updater rewrites call sites, never a declaration |
 
 Two consequences of that last row. A member you **declare** — an interface implementation, or an
 `override` of `GltfAssetBase.Load`/`.InstantiateScene` — is never rewritten, and an `override` of the old
-name now fails with CS0506 because the shim that carries it is not `virtual`. And a **call site** whose
-compile-time type is one of the four interfaces is not rewritten either, so
-`IDeferAgent agent; agent.BreakPoint();` needs the same manual edit as the declaration does.
+name now fails with CS0506 because the shim that carries it is not `virtual`. Once renamed, a `Load`
+override that instantiated after `base.Load` must also drop that instantiation, as
+[`GltfAssetBase` loads and instantiates](#gltfassetbase-loads-and-instantiates) explains. And a **call site** whose
+compile-time type is one of the three interfaces is not rewritten either, so
+`IDownloadProvider provider; provider.Request(uri);` needs the same manual edit as the declaration does.
+
+`ITextureImageLoader.LoadImageAsync` now takes `linear`, `readable` and `generateMipMaps` as the `Linear`, `Readable` and `GenerateMipMaps` properties of one [ImageLoadSettings](xref:Unity.Cloud.Gltfast.ImageLoadSettings).
 
 ### `IInstantiator` mesh and node-name members renamed or removed
 
@@ -212,7 +287,7 @@ Four [IInstantiator](xref:Unity.Cloud.Gltfast.IInstantiator) members are removed
 
 Both mesh members were deprecated during 6.x development, where `AddMesh` and `AddMeshInstanced` were default interface members relaying to them, but the deprecation had not shipped as of 6.19, so upgrading from that version or earlier gives you no prior obsolete warning. On the concrete instantiators the old names survive as `[Obsolete]` compile **errors** that the API Updater rewrites, so a call site whose compile-time type is one of those classes is migrated for you. Two cases are not: a member you **declare** — an interface implementation, or an `override`, which a shim cannot carry — and a call through an `IInstantiator`-typed reference, because the interface carries no shim. Rename those by hand. A declared `AddPrimitive` gets no obsolete diagnostic at all, only CS0535 for the two members it now leaves unimplemented.
 
-`AddMesh` and `AddMeshInstanced` are now plain interface members, declared `virtual` on [GameObjectInstantiator](xref:Unity.Cloud.Gltfast.GameObjectInstantiator) and [EntityInstantiator](xref:Unity.Cloud.Gltfast.EntityInstantiator). `GameObjectBoundsInstantiator` overrides `AddMesh` and inherits `AddMeshInstanced`. Deriving no longer requires re-declaring `IInstantiator` for your override to be reached.
+`AddMesh` and `AddMeshInstanced` are now plain interface members, declared `virtual` on [GameObjectInstantiator](xref:Unity.Cloud.Gltfast.GameObjectInstantiator) and [EntityInstantiator](xref:Unity.Cloud.Gltfast.EntityInstantiator). Deriving no longer requires re-declaring `IInstantiator` for your override to be reached.
 
 `CreateNode`'s new signature:
 
@@ -225,6 +300,24 @@ public virtual void CreateNode(
 ```
 
 `CreateNode` is a real virtual member on `GameObjectInstantiator` and `EntityInstantiator`. Override it as you would any other; nothing further is required.
+
+#### `MeshResult` loses `materialIndices`
+
+The `materialIndices` field of [MeshResult](xref:Unity.Cloud.Gltfast.MeshResult) is removed. Replace a loop over it with `gltf.GetSubMeshMaterials(meshResult)` ([GetSubMeshMaterials](xref:Unity.Cloud.Gltfast.GltfReadableExtensions.GetSubMeshMaterials*)), which resolves every sub-mesh's material in one call, including the default-material fallback for a primitive that declares none.
+
+`gltf` is the [IGltfReadable](xref:Unity.Cloud.Gltfast.IGltfReadable) your instantiator already holds. To resolve a single sub-mesh yourself, read `gltf.GetSourceMeshPrimitive(meshResult.meshIndex, meshResult.primitiveIndices[subMesh])?.Material` — still `int?`, where an absent value means the default material. Sub-mesh counts that read `materialIndices.Length` become `primitiveIndices.Length`.
+
+`GetSubMeshMaterials` needs a live import: the removed field was an import-time snapshot that survived `GltfImport.Dispose`, where a disposed import gives every sub-mesh the default material. The `int?` read survives `Dispose` because it comes from the parsed glTF root, so where the mapping has to outlive the import, snapshot it into an `int?[]` of your own — `Dispose` destroys the materials themselves, so keeping references to them is not an option.
+
+The constructor changed shape with the field, so a stale construction site fails with CS1729:
+
+```csharp
+// Before
+new MeshResult(meshIndex, primitiveIndices, materialIndices, mesh);
+
+// After
+new MeshResult(meshIndex, primitiveIndices, mesh);
+```
 
 #### Naming an unnamed node is now the instantiator's policy
 
@@ -239,6 +332,170 @@ The shipped fallback runs from `AddMesh`/`AddMeshInstanced`. A subclass that ove
 `GameObjectInstantiator.SetNodeName` and `EntityInstantiator.SetNodeName` are removed along with the interface members. An override that only renamed the node moves into `CreateNode`; one that derived the name from the node's mesh overrides `protected virtual SetFallbackNodeName(uint, string)` instead, which both classes call for an unnamed node once a mesh supplies a name. Code that *called* `SetNodeName` renames the `GameObject` or `Entity` after instantiation finishes — a rename from a `NodeCreated` handler survives only for a node the glTF named, since the fallback overwrites it when the mesh arrives.
 
 [GameObjectInstantiator.NodeCreated](xref:Unity.Cloud.Gltfast.GameObjectInstantiator) now reports a node under the name `CreateNode` received, or the `Node-{index}` placeholder where the name still comes from a mesh — the importer creates the whole hierarchy before assigning any mesh. Previously the event preceded naming entirely, so every node arrived under Unity's default GameObject name. To observe a mesh-derived name, read it after instantiation completes or override `SetFallbackNodeName`.
+
+### Scene instantiation returns the scene instance
+
+All [GltfImport.InstantiateMainSceneAsync](xref:Unity.Cloud.Gltfast.GltfImport.InstantiateMainSceneAsync*) and [GltfImport.InstantiateSceneAsync](xref:Unity.Cloud.Gltfast.GltfImport.InstantiateSceneAsync*) overloads return the instantiated scene instead of `Task<bool>` — the `Transform`-parented ones a [GameObjectSceneInstance](xref:Unity.Cloud.Gltfast.GameObjectSceneInstance), the instantiator ones the `TScene` of the instantiator you passed. `GltfAssetBase.InstantiateAsync` and both `GltfAssetBase.InstantiateSceneAsync` overloads return an [ISceneInstance](xref:Unity.Cloud.Gltfast.ISceneInstance). It is `null` when nothing was instantiated, so replace the boolean success check with a null check.
+
+The new [IInstantiator&lt;TScene&gt;](xref:Unity.Cloud.Gltfast.IInstantiator`1) requires `TScene` to be a class implementing `ISceneInstance`, and `GameObjectSceneInstance` is sealed — data once attached by deriving from it lives beside the instance now. `ImportAddonInstance.Inject` and `IInstanceApplierFactory.CreateInstanceApplier` only receive an instantiator and still take the non-generic [IInstantiator](xref:Unity.Cloud.Gltfast.IInstantiator).
+
+A glTF that defines no main scene instantiates nothing, which the specification deems correct: that case returned `true` before and is `null` now, alongside the error case. A caller that only reports errors excludes it via the loaded glTF's main scene property; a [GltfAssetBase](xref:Unity.Cloud.Gltfast.GltfAssetBase) subclass uses the `protected` `LoadedWithoutMainScene` instead. `GltfAsset.LoadAsync` still reports success for such a glTF, and `InstantiateAsync` does not call `GetDefaultInstantiator` for it.
+
+#### Caller
+
+```csharp
+// Before
+await gltf.InstantiateMainSceneAsync(instantiator);
+var scene = instantiator.SceneInstance;
+
+if (!await asset.InstantiateAsync())
+    ShowError();
+
+// After
+var scene = await gltf.InstantiateMainSceneAsync(instantiator);
+
+var assetScene = await asset.InstantiateAsync();
+if (assetScene == null && asset.Importer.DefaultSceneIndex.HasValue)
+    ShowError();
+```
+
+#### Instantiator implementation
+
+```csharp
+// Before
+class MyInstantiator : IInstantiator
+{
+    public void EndScene(IReadOnlyList<uint> rootNodeIndices) { }
+}
+
+class MyGameObjectInstantiator : GameObjectInstantiator
+{
+    public override void EndScene(IReadOnlyList<uint> rootNodeIndices)
+        => base.EndScene(rootNodeIndices);
+}
+
+// After
+class MySceneInstance : ISceneInstance { }
+
+class MyInstantiator : IInstantiator<MySceneInstance>
+{
+    public MySceneInstance EndScene(IReadOnlyList<uint> rootNodeIndices)
+        => new MySceneInstance();
+}
+
+class MyGameObjectInstantiator : GameObjectInstantiator
+{
+    public override GameObjectSceneInstance EndScene(IReadOnlyList<uint> rootNodeIndices)
+        => base.EndScene(rootNodeIndices);
+}
+```
+
+#### `GltfAssetBase` subclass
+
+```csharp
+// Before
+protected override IInstantiator GetDefaultInstantiator(ICodeLogger logger)
+
+protected override void PostInstantiation(IInstantiator instantiator, bool success)
+{
+    var scene = (instantiator as GameObjectInstantiator)?.SceneInstance;
+    // …
+}
+
+// After
+protected override IInstantiator<ISceneInstance> GetDefaultInstantiator(ICodeLogger logger)
+
+protected override void PostInstantiation(ISceneInstance sceneInstance, bool success)
+{
+    var scene = sceneInstance as GameObjectSceneInstance;
+    // …
+}
+```
+
+`PostInstantiation` no longer sets [GltfAssetBase.CurrentSceneId](xref:Unity.Cloud.Gltfast.GltfAssetBase.CurrentSceneId), so an `InstantiateSceneAsync` override that calls `PostInstantiation` itself sets `CurrentSceneId` first.
+
+A [GltfAsset](xref:Unity.Cloud.Gltfast.GltfAsset) subclass whose override yields a scene instance other than a [GameObjectSceneInstance](xref:Unity.Cloud.Gltfast.GameObjectSceneInstance) leaves [GltfAsset.SceneInstance](xref:Unity.Cloud.Gltfast.GltfAsset.SceneInstance) null, reported through the importer's logger — derive from [GltfAssetBase](xref:Unity.Cloud.Gltfast.GltfAssetBase) for such a target.
+
+### `IAnimationProcessor` morph target weights by index
+
+[IAnimationProcessor.AddMorphTargetWeightCurves](xref:Unity.Cloud.Gltfast.Animations.IAnimationProcessor.AddMorphTargetWeightCurves*) takes the indices of the animated morph targets and an [IMorphTargetNameResolver](xref:Unity.Cloud.Gltfast.Animations.IMorphTargetNameResolver) instead of the optional `morphTargetNames`. A `KHR_animation_pointer` channel on a single weight (`/nodes/{n}/weights/{k}`) arrives as its own call for that one morph target, so a clip may call it several times per node, with different times and interpolation.
+
+```csharp
+// Before
+public void AddMorphTargetWeightCurves(int clipIndex, int targetNode, int meshNumeration, string meshName,
+    INodeHierarchyInfo nodeHierarchyInfo, NativeArray<float>.ReadOnly times, NativeArray<float>.ReadOnly values,
+    InterpolationType interpolationType, string[] morphTargetNames = null)
+{
+    for (var i = 0; i < morphTargetNames.Length; i++)
+        Bind(morphTargetNames[i], i, morphTargetNames.Length);
+}
+
+// After
+public void AddMorphTargetWeightCurves(int clipIndex, int targetNode, int meshNumeration, string meshName,
+    INodeHierarchyInfo nodeHierarchyInfo, NativeArray<float>.ReadOnly times, NativeArray<float>.ReadOnly values,
+    Interpolation interpolation, IReadOnlyList<int> morphTargetIndices, IMorphTargetNameResolver blendShapeNames)
+{
+    // null: all morph targets of the mesh, in order
+    var count = morphTargetIndices?.Count ?? values.Length / times.Length
+        / (interpolation == Interpolation.CubicSpline ? 3 : 1);
+    for (var i = 0; i < count; i++)
+    {
+        var blendShapeIndex = morphTargetIndices?[i] ?? i;
+        Bind(blendShapeNames.GetBlendShapeName(blendShapeIndex), i, count);
+    }
+}
+```
+
+The blend shape index on the Unity mesh equals the morph target index. The resolver returns the blend shape's name on the Unity mesh, for backends that bind by name.
+
+### `GltfBoundsAsset` and `GameObjectBoundsInstantiator` removed
+
+[GameObjectInstantiator](xref:Unity.Cloud.Gltfast.GameObjectInstantiator) computes every scene's bounding box and stores it on the scene instance, so both bounds types are gone.
+
+A scene or prefab holding a `GltfBoundsAsset` shows a missing script after the upgrade, because the API Updater rewrites code, not serialized components. Replace it with a `GltfAsset` and enter its URL and settings again. glTFast no longer adds a `BoxCollider`; where you need one, add it from the scene instance's bounds once loading succeeded:
+
+```csharp
+var bounds = gltfAsset.SceneInstance?.Bounds;
+if (bounds.HasValue)
+{
+    var boxCollider = gltfAsset.gameObject.AddComponent<BoxCollider>();
+    boxCollider.center = bounds.Value.center;
+    boxCollider.size = bounds.Value.size;
+}
+```
+
+| Before | After |
+|--------|-------|
+| `GltfBoundsAsset` | [GltfAsset](xref:Unity.Cloud.Gltfast.GltfAsset), plus a `BoxCollider` added as shown above |
+| `GltfBoundsAsset.Bounds` | `SceneInstance.Bounds` on the `GltfAsset`, a [GameObjectSceneInstance.Bounds](xref:Unity.Cloud.Gltfast.GameObjectSceneInstance.Bounds) that is `null` when the scene has no mesh or the instantiation settings' mask excludes meshes |
+| `new GameObjectBoundsInstantiator(…)` | `new GameObjectInstantiator(…)` |
+| `GameObjectBoundsInstantiator.CalculateBounds()` | `Bounds` of the scene instance the instantiation returns |
+| protected `GltfAssetBase.InstantiateSceneAsync(int, GameObjectInstantiator)`, called `InstantiateScene(int, GameObjectInstantiator)` in 6.x | override `GetDefaultInstantiator` to provide the instantiator, then call `InstantiateSceneAsync(int, ICodeLogger)` |
+
+The bounds now include meshes instanced via `EXT_mesh_gpu_instancing`, which `GameObjectBoundsInstantiator` left out.
+
+### `GltfAssetBase` loads and instantiates
+
+[GltfAssetBase](xref:Unity.Cloud.Gltfast.GltfAssetBase) holds what [GltfAsset](xref:Unity.Cloud.Gltfast.GltfAsset) and [GltfEntityAsset](xref:Unity.Cloud.Gltfast.GltfEntityAsset) shared: the serialized `url`, `loadOnStartup`, `sceneId`, `streamingAsset` and `instantiationSettings` with their properties, `FullUrl` and `Start`. Its `LoadAsync` instantiates after loading, the scene `SceneId` refers to or else the main scene, and returns `false` when that instantiation fails. Scenes and prefabs keep their values.
+
+`GltfEntityAsset.LoadAsync` used to return `true` once loading succeeded, whether or not instantiation did. Code that relied on that now sees `false`.
+
+A `LoadAsync` override that instantiates after `base.LoadAsync` now instantiates twice and runs `PostInstantiation` twice: remove that instantiation and move the work that followed it into `PostInstantiation`. To load without instantiating, use [GltfImport](xref:Unity.Cloud.Gltfast.GltfImport) directly.
+
+### `EntityInstantiator` parents root nodes to the scene entity
+
+Where `EntityInstantiator` creates a scene `Entity` — by default when the scene has multiple root nodes, see [SceneObjectCreation](xref:Unity.Cloud.Gltfast.SceneObjectCreation) — the parent `Entity` you passed now has that scene `Entity` as its only child, and the scene's root nodes are its grandchildren (they used to be its direct children, alongside an unparented scene `Entity`).
+
+Code that reached the root nodes by traversing the parent `Entity`'s children has to descend one level, via `EntityInstantiator.SceneInstance.SceneRoot`:
+
+```csharp
+// Before
+foreach (var child in entityManager.GetBuffer<Child>(parent))
+
+// After
+var sceneRoot = instantiator.SceneInstance.SceneRoot;
+foreach (var child in entityManager.GetBuffer<Child>(sceneRoot))
+```
 
 ### glTF object enum properties wrapped in `EnumOrRawValue<TEnum>`
 
@@ -347,7 +604,6 @@ JSON serialization omits the property when `null`. Existing code that left a pro
 | [Texture.GetImageIndex](xref:Unity.Cloud.Gltfast.Objects.Texture.GetImageIndex) | `int` | `int?` |
 | `MeshPrimitive.GetMaterialIndex` | `int` | `int?` |
 | `IMaterialsVariantsSlot.GetMaterialIndex` | `int` | `int?` |
-| `MeshResult.materialIndices` | `int[]` | `int?[]` |
 | `IGltfBuffers.GetBufferView` / `GetAccessorAndData` `byteStride` out param | `int` | `int?` |
 
 Custom implementations of [IMaterialsVariantsSlot](xref:Unity.Cloud.Gltfast.IMaterialsVariantsSlot) or [IGltfBuffers](xref:Unity.Cloud.Gltfast.IGltfBuffers) need to update their member signatures accordingly.
@@ -372,7 +628,7 @@ To keep reading after the import finished, lease your own inside the hook via [G
 
 Three things differ from the removed API:
 
-- **Buffer data comes with a lease.** The import keeps its buffer memory alive until every lease is disposed. The old methods only worked "during loading phase as underlying buffers are disposed right afterward", and the lease still has to be taken during loading — but it now extends readability past the end of it, for as long as you hold it. Dispose it as soon as you are done. Disposing the [GltfImport](xref:Unity.Cloud.Gltfast.GltfImport) releases the memory regardless and logs an error if leases were still open.
+- **Buffer data comes with a lease.** The import keeps its buffer memory alive until every lease is disposed. A `NativeArray<byte>` you passed to [GltfImport.LoadAsync](xref:Unity.Cloud.Gltfast.GltfImport.LoadAsync*) is the exception: the lease reads from it without keeping it alive, so it has to outlive every lease. The old methods only worked "during loading phase as underlying buffers are disposed right afterward", and the lease still has to be taken during loading — but it now extends readability past the end of it, for as long as you hold it. Dispose it as soon as you are done. Disposing the [GltfImport](xref:Unity.Cloud.Gltfast.GltfImport) releases the memory regardless and logs an error if leases were still open.
 - **Failures are reported, not defaulted.** Every call returns a [BufferAccessStatus](xref:Unity.Cloud.Gltfast.BufferAccessStatus). The old methods returned an uncreated view for a bad index, indistinguishable from a sparse accessor or a type mismatch.
 - **Data is raw glTF.** No coordinate flip, no normalization, no conversion. Use `ComponentType`, `Type` and `Normalized` on the public [Accessor](xref:Unity.Cloud.Gltfast.Objects.Accessor) to decide how to interpret it, and schedule your own conversion if you need Unity conventions.
 
@@ -515,10 +771,10 @@ Public method parameters that used to take `uint[]` / `string[]` were updated ba
 | Member | Before | After |
 | ------ | ------ | ----- |
 | [IInstantiator.BeginScene](xref:Unity.Cloud.Gltfast.IInstantiator.BeginScene*) `rootNodeIndices` | `uint[]` | `IReadOnlyList<uint>` |
-| [IInstantiator.EndScene](xref:Unity.Cloud.Gltfast.IInstantiator.EndScene*) `rootNodeIndices` | `uint[]` | `IReadOnlyList<uint>` |
+| [IInstantiator.EndScene](xref:Unity.Cloud.Gltfast.IInstantiator`1.EndScene*) `rootNodeIndices` | `uint[]` | `IReadOnlyList<uint>` |
 | [IInstantiator.AddMesh](xref:Unity.Cloud.Gltfast.IInstantiator.AddMesh*) `joints` | `uint[]` | `IReadOnlyList<uint>` |
 | `GameObjectInstantiator.MeshAddedDelegate` `joints` | `uint[]` | `IReadOnlyList<uint>` |
-| `IAnimationProcessor.AddMorphTargetWeightCurves` `morphTargetNames` | `string[]` | `IReadOnlyList<string>` |
+| `IAnimationProcessor.AddMorphTargetWeightCurves` `morphTargetNames` | `string[]` | removed (see [above](#ianimationprocessor-morph-target-weights-by-index)) |
 
 **Adopted inputs** (stored in the glTF objects and serialized later) take `List<uint>`. Ownership of the list transfers to the writer — the caller must not mutate it after the call. The `uint[]` `AddMeshToNode` overload was removed in 7.0; the `AddNode`/`AddScene` `uint[]` overloads remain but are `[Obsolete]`. Pass a `List<uint>` you will not modify further.
 
@@ -655,14 +911,12 @@ Diff-based comparison or hash-based caching of exported `.gltf` files needs to b
 
 Public entry points that accept an [ICodeLogger](xref:Unity.Cloud.Gltfast.Logging.ICodeLogger) now route messages to Unity's Console via a default [ConsoleLogger](xref:Unity.Cloud.Gltfast.Logging.ConsoleLogger) when `null` is passed (or the argument is omitted). Previously `null` was stored verbatim and no messages were logged. Affected entry points:
 
-- [GltfImport](xref:Unity.Cloud.Gltfast.GltfImport.#ctor(Unity.Cloud.Gltfast.Loading.IDownloadProvider,Unity.Cloud.Gltfast.IDeferAgent,Unity.Cloud.Gltfast.Materials.IMaterialGenerator,Unity.Cloud.Gltfast.Logging.ICodeLogger))
-- [GltfWriter](xref:Unity.Cloud.Gltfast.Export.GltfWriter.#ctor(Unity.Cloud.Gltfast.Export.ExportSettings,Unity.Cloud.Gltfast.IDeferAgent,Unity.Cloud.Gltfast.Logging.ICodeLogger))
+- [GltfImport](xref:Unity.Cloud.Gltfast.GltfImport.#ctor(Unity.Cloud.Gltfast.Loading.IDownloadProvider,System.Nullable{Unity.Cloud.Gltfast.FrameBudget},Unity.Cloud.Gltfast.Materials.IMaterialGenerator,Unity.Cloud.Gltfast.Logging.ICodeLogger))
+- [GltfWriter](xref:Unity.Cloud.Gltfast.Export.GltfWriter.#ctor(Unity.Cloud.Gltfast.Export.ExportSettings,System.Nullable{Unity.Cloud.Gltfast.FrameBudget},Unity.Cloud.Gltfast.Logging.ICodeLogger))
 - [GameObjectInstantiator](xref:Unity.Cloud.Gltfast.GameObjectInstantiator.#ctor(Unity.Cloud.Gltfast.IGltfReadable,UnityEngine.Transform,Unity.Cloud.Gltfast.Logging.ICodeLogger,Unity.Cloud.Gltfast.InstantiationSettings))
-- [GameObjectBoundsInstantiator](xref:Unity.Cloud.Gltfast.GameObjectBoundsInstantiator.#ctor(Unity.Cloud.Gltfast.IGltfReadable,UnityEngine.Transform,Unity.Cloud.Gltfast.Logging.ICodeLogger,Unity.Cloud.Gltfast.InstantiationSettings))
 - [EntityInstantiator](xref:Unity.Cloud.Gltfast.EntityInstantiator.#ctor(Unity.Cloud.Gltfast.IGltfReadable,Unity.Entities.Entity,Unity.Cloud.Gltfast.Logging.ICodeLogger,Unity.Cloud.Gltfast.InstantiationSettings))
 - [GltfAssetBase.InstantiateAsync](xref:Unity.Cloud.Gltfast.GltfAssetBase.InstantiateAsync(Unity.Cloud.Gltfast.Logging.ICodeLogger))
 - [GltfAssetBase.InstantiateSceneAsync](xref:Unity.Cloud.Gltfast.GltfAssetBase.InstantiateSceneAsync(System.Int32,Unity.Cloud.Gltfast.Logging.ICodeLogger))
-- [GltfBoundsAsset.InstantiateSceneAsync](xref:Unity.Cloud.Gltfast.GltfBoundsAsset.InstantiateSceneAsync(System.Int32,Unity.Cloud.Gltfast.Logging.ICodeLogger))
 
 To keep the previous silent behavior, pass [NullLogger.Instance](xref:Unity.Cloud.Gltfast.Logging.NullLogger).
 
@@ -681,6 +935,54 @@ Some default messages include the download URL or content derived from the loade
 #### `GLTFast.ManagedNativeArray<TIn, TOut>`
 
 Removed with no public replacement. Code relying on its element-type punning (a `Matrix4x4[]` viewed as `NativeArray<float4x4>`) has to supply its own `unsafe` wrapper (requires *Allow unsafe code*) around `GCHandle.Alloc(array, GCHandleType.Pinned)` and `NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<TOut>`, and has to assign an `AtomicSafetyHandle` via `NativeArrayUnsafeUtility.SetAtomicSafetyHandle` under `ENABLE_UNITY_COLLECTIONS_CHECKS` — without it the array throws when used in a job in the Editor.
+
+### Removed scripting defines
+
+Remove these from your project's *Scripting Define Symbols*. An unknown define is not an error, so a leftover entry has no effect beyond the behavior described below.
+
+| Define | What to do |
+| ------ | ---------- |
+| `GLTFAST_KEEP_MESH_DATA` | Set [ImportSettings.MeshDataHandling](xref:Unity.Cloud.Gltfast.ImportSettings.MeshDataHandling) instead, or pick *Meshes > Mesh Data Handling* on the `GltfAsset` component. The define uploaded mesh data as soon as a mesh was created, which is now `UploadImmediately` &mdash; pick it to keep that behavior. The default `UploadOnFirstUse` matches a project that did *not* set the define and leaves the upload to first use. In the Editor outside Play Mode mesh data is always kept readable, so the setting is absent from the importer inspector. See [Readable Mesh Data](ImportRuntime.md#readable-mesh-data). |
+| `GLTFAST_SAFE` | Set [ImportSettings.NormalizeBoneWeights](xref:Unity.Cloud.Gltfast.ImportSettings.NormalizeBoneWeights) instead, or tick *Meshes > Normalize Bone Weights* on the `GltfAsset` component. In 7.0 the define gated only bone-weight re-normalization; the 6.x sparse-accessor safety pass it also gated went away with the JsonUtility parser. Projects that enable it and whose *Skin Weights* quality setting allows four or more bones per vertex pay one extra Burst-compiled job per skinned mesh. Design-time import outside Play Mode always re-normalizes, so the setting is absent from the importer inspector. See [Bone Weights](ImportRuntime.md#bone-weights). |
+
+### Shaders renamed to `glTF/<name>` and `glTF/built-in/<name>`
+
+glTFast's shader graphs are listed under `glTF/` in the material's shader menu instead of under the generic `Shader Graphs/` group, and its Built-in render pipeline shaders moved to a `glTF/built-in/` submenu, their names starting lowercase like the shader graphs'. The files of both sets dropped their `glTF` prefix. Their names change accordingly:
+
+| Old name | New name |
+| -------- | -------- |
+| `Shader Graphs/glTF-pbrMetallicRoughness` | `glTF/pbrMetallicRoughness` |
+| `Shader Graphs/glTF-pbrMetallicRoughness-Clearcoat` | `glTF/pbrMetallicRoughness-Clearcoat` |
+| `Shader Graphs/glTF-pbrMetallicRoughnessStackLit` | `glTF/pbrMetallicRoughnessStackLit` |
+| `Shader Graphs/glTF-pbrSpecularGlossiness` | `glTF/pbrSpecularGlossiness` |
+| `Shader Graphs/glTF-unlit` | `glTF/unlit` |
+| `glTF/PbrMetallicRoughness` | `glTF/built-in/pbrMetallicRoughness` |
+| `glTF/PbrSpecularGlossiness` | `glTF/built-in/pbrSpecularGlossiness` |
+| `glTF/Unlit` | `glTF/built-in/unlit` |
+
+Materials and Shader Variant Collections reference a shader by its asset's GUID, not by its name, so they keep their shader and need no change.
+
+Code that refers to one of these shaders by name or asset path has to use the new one:
+
+- `Shader.Find` with an old name returns `null`.
+- Code that matches a shader's name on the `Shader Graphs/` prefix, or its file name on the `glTF-` prefix, no longer matches glTFast's shader graphs.
+- A copy of one of glTFast's shader graphs made before 7.0 keeps its `Shader Graphs/glTF-` name, which export no longer recognizes, so it exports as a generic lit material instead of a glTF material and, unless its name ends in `unlit`, without its vertex colors. To keep it exporting as a glTF material, set its path to `glTF`, or any path under it other than `glTF/built-in/`.
+- A copy of one of glTFast's Built-in shaders made before 7.0 keeps its `glTF/PbrMetallicRoughness` or `glTF/PbrSpecularGlossiness` name, which export takes for a shader graph's in the Universal and High Definition render pipelines, and in the Built-in render pipeline where it [uses the shader graphs](ProjectSetup.md#shader-graphs-and-the-built-in-render-pipeline). There it exports without its alpha mode and cull settings, as opaque and single-sided. To keep them, move its path under `glTF/built-in/`.
+- Code that loads one of these shaders by its asset path has to use the new file name. The shader graphs' files under `Packages/com.unity.cloud.gltfast/Runtime/Shader/` dropped `glTF-`, such as `glTF-unlit.shadergraph`, now `unlit.shadergraph`. The Built-in shaders' files under `Packages/com.unity.cloud.gltfast/Runtime/Shader/Built-In/` dropped `glTF`: `glTFPbrMetallicRoughness.shader`, `glTFPbrSpecularGlossiness.shader` and `glTFUnlit.shader` are now `pbrMetallicRoughness.shader`, `pbrSpecularGlossiness.shader` and `unlit.shader`.
+- An override of `ShaderGraphMaterialGenerator.LoadShaderByName` that builds a shader's name from the `Shader Graphs/` prefix has to build it from `glTF/` instead.
+- The constants `ShaderGraphMaterialGenerator.MetallicShader`, `UnlitShader` and `SpecularShader`, `UniveralRPMaterialGenerator.MetallicClearcoatShader` and `HighDefinitionRPMaterialGenerator.MetallicStackLitShader` hold the new file names without `glTF-`, so an override of `LoadShaderByName` receives those.
+
+glTFast's sub-graphs are listed under `glTF` in Shader Graph's *Create Node* menu, instead of `Sub Graphs`. Shader graphs that use them reference them by GUID and are unaffected.
+
+### Shader color factors are linear
+
+glTFast's shaders declare `baseColorFactor`, `emissiveFactor`, `diffuseFactor` and `specularFactor` as `Vector` properties instead of `Color`, and their materials store the glTF asset's linear values. Before, base color and diffuse were stored in gamma space. The shaders convert to gamma space themselves in Gamma color space projects.
+
+- glTF assets imported into the project are imported again and need no change.
+- A material created or extracted on one of glTFast's shaders before 7.0 holds its base color and diffuse in gamma space, and renders them too bright in both color spaces. Enter them again as linear values, which `Color.linear` turns a gamma value into. Do the same for a specular color picked in the material inspector. Leave emissive colors, and the specular color an extracted material took from its glTF asset, as they are: they are linear already.
+- Code that writes these properties with `Color.gamma` has to write the linear value.
+- Write these properties with `SetVector`, not `SetColor`. On a [MaterialPropertyBlock](https://docs.unity3d.com/ScriptReference/MaterialPropertyBlock.html), `SetColor` converts the value from gamma to linear space in Linear color space projects, whatever the property's type. An animation curve bound to the property's `r`, `g`, `b` or `a` does the same, so bind `x`, `y`, `z` and `w`. `Material.color` stores its value unconverted, so give it the linear value too. It reaches the base color of glTFast's shader graphs only from Unity 6000.3 on, and never on the Clearcoat and StackLit shader graphs.
+- The material inspector shows the four properties as vector fields instead of color pickers.
 
 ## Upgrade to 6.0
 

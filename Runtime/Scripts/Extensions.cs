@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using Unity.Cloud.Gltfast.Objects;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using UnityEngine.Scripting.APIUpdating;
 
 namespace Unity.Cloud.Gltfast
@@ -95,6 +99,12 @@ namespace Unity.Cloud.Gltfast
         /// </summary>
         [JsonStringEnumMemberName(ExtensionName.TextureWebP)]
         TextureWebP,
+        /// <summary>
+        /// <a href="https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_animation_pointer">
+        /// KHR_animation_pointer</a> glTF extension
+        /// </summary>
+        [JsonStringEnumMemberName(ExtensionName.AnimationPointer)]
+        AnimationPointer,
     }
 
     /// <summary>
@@ -135,6 +145,8 @@ namespace Unity.Cloud.Gltfast
         public const string MaterialsSpecular = "KHR_materials_specular";
         /// <inheritdoc cref="Extension.MaterialsVariants"/>
         public const string MaterialsVariants = "KHR_materials_variants";
+        /// <inheritdoc cref="Extension.AnimationPointer"/>
+        public const string AnimationPointer = "KHR_animation_pointer";
 
         /// <summary>
         /// Returns the official name of the glTF extension
@@ -177,6 +189,8 @@ namespace Unity.Cloud.Gltfast
                     return MaterialsSpecular;
                 case Extension.MaterialsSheen:
                     return MaterialsSheen;
+                case Extension.AnimationPointer:
+                    return AnimationPointer;
                 default:
                     return null;
             }

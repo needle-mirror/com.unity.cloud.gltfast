@@ -4,7 +4,11 @@
 #if DRACO_IS_INSTALLED
 
 using System;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json.Serialization;
+#else
 using Unity.Cloud.Gltfast.Text.Json.Serialization;
+#endif
 using UnityEngine.Scripting.APIUpdating;
 
 namespace Unity.Cloud.Gltfast.Objects

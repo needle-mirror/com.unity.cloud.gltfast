@@ -5,19 +5,25 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using UnityEngine.Scripting.APIUpdating;
 
-#if DRACO_IS_INSTALLED
+#if DRACO_6_OR_NEWER
+using Unity.Cloud.Draco.Encode;
+#elif DRACO_IS_INSTALLED
 using Draco.Encode;
 #endif
 using Unity.Cloud.Gltfast.Objects;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
+#if UNITY_6000_7_OR_NEWER
+using System.Text.Json;
+#else
 using Unity.Cloud.Gltfast.Text.Json;
+#endif
 using Unity.Jobs;
+using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Assertions;
@@ -82,7 +88,7 @@ namespace Unity.Cloud.Gltfast.Export
         State m_State;
 
         ExportSettings m_Settings;
-        IDeferAgent m_DeferAgent;
+        Deferrer m_Deferrer;
         ICodeLogger m_Logger;
 
         Root m_Gltf;
@@ -120,12 +126,12 @@ namespace Unity.Cloud.Gltfast.Export
         /// Provides glTF export independent of workflow (GameObjects/Entities)
         /// </summary>
         /// <param name="exportSettings">Export settings</param>
-        /// <param name="deferAgent">Defer agent (<see cref="IDeferAgent"/>); decides when/if to preempt
-        /// export to preserve a stable frame rate.</param>
+        /// <param name="frameBudget">Main-thread time the export may spend per frame, to preserve a stable frame
+        /// rate. Null means unlimited.</param>
         /// <param name="logger">Custom logger for reporting messages. Defaults to the shared <see cref="Unity.Cloud.Gltfast.Logging.ConsoleLogger.Instance"/> (writes to Unity's Console) when <c>null</c> is passed. Pass <see cref="Unity.Cloud.Gltfast.Logging.NullLogger.Instance"/> (or <c>new NullLogger()</c>) to suppress all output.</param>
         public GltfWriter(
             ExportSettings exportSettings = null,
-            IDeferAgent deferAgent = null,
+            FrameBudget? frameBudget = null,
             ICodeLogger logger = null
             )
         {
@@ -133,7 +139,7 @@ namespace Unity.Cloud.Gltfast.Export
             m_Settings = exportSettings ?? new ExportSettings();
             m_Logger = logger is NullLogger ? null : (logger ?? ConsoleLogger.Instance);
             m_State = State.Initialized;
-            m_DeferAgent = deferAgent ?? new UninterruptedDeferAgent();
+            m_Deferrer = new Deferrer(frameBudget ?? FrameBudget.Unlimited);
         }
 
         /// <inheritdoc />
@@ -985,7 +991,7 @@ namespace Unity.Cloud.Gltfast.Export
 
                 if (!sync)
                 {
-                    await m_DeferAgent.BreakPointAsync();
+                    await m_Deferrer.YieldAsync();
                 }
             }
 
@@ -1091,6 +1097,7 @@ namespace Unity.Cloud.Gltfast.Export
             var attributes = new Attributes();
             var vertexCount = uMesh.vertexCount;
             var attrDataDict = new Dictionary<VertexAttribute, AttributeData>();
+            Accessor positionAccessor = null;
 
             foreach (var attribute in vertexAttributes)
             {
@@ -1113,7 +1120,34 @@ namespace Unity.Cloud.Gltfast.Export
                     continue;
                 }
 
-                outputStrides[attribute.stream] += attributeSize;
+                var outputDimension = attribute.dimension;
+                var outputAttributeSize = attributeSize;
+                switch (attribute.attribute)
+                {
+                    case VertexAttribute.Position when attribute.format == VertexAttributeFormat.Float16:
+                    case VertexAttribute.Normal when attribute.format == VertexAttributeFormat.Float16:
+                        outputDimension = 3;
+                        outputAttributeSize = 3 * sizeof(float);
+                        alignments[attribute.stream] = math.max(alignments[attribute.stream], sizeof(float));
+                        break;
+                    case VertexAttribute.Tangent when attribute.format == VertexAttributeFormat.Float16:
+                    case >= VertexAttribute.TexCoord0 and <= VertexAttribute.TexCoord7
+                        when attribute.format == VertexAttributeFormat.Float16:
+                        outputAttributeSize = outputDimension * sizeof(float);
+                        alignments[attribute.stream] = math.max(alignments[attribute.stream], sizeof(float));
+                        break;
+                    // glTF requires VEC4 skinning attributes.
+                    case VertexAttribute.BlendWeight:
+                        outputDimension = 4;
+                        outputAttributeSize = 4 * sizeof(float);
+                        break;
+                    case VertexAttribute.BlendIndices:
+                        outputDimension = 4;
+                        outputAttributeSize = 4 * sizeof(ushort);
+                        break;
+                }
+
+                outputStrides[attribute.stream] += outputAttributeSize;
                 // Adhere data alignment rules
                 Assert.IsTrue(attrData.outputOffset % 4 == 0);
 
@@ -1123,7 +1157,7 @@ namespace Unity.Cloud.Gltfast.Export
                     ComponentType = Accessor.GetComponentType(attribute.format),
                     Count = vertexCount,
                 };
-                accessor.Type = new EnumOrRawValue<AccessorType>(Accessor.GetAccessorAttributeType(attribute.dimension));
+                accessor.Type = new EnumOrRawValue<AccessorType>(Accessor.GetAccessorAttributeType(outputDimension));
 
                 var accessorId = AddAccessor(accessor);
 
@@ -1135,11 +1169,7 @@ namespace Unity.Cloud.Gltfast.Export
                 switch (attribute.attribute)
                 {
                     case VertexAttribute.Position:
-                        var bounds = uMesh.bounds;
-                        var max = bounds.max;
-                        var min = bounds.min;
-                        accessor.Min = new List<double> { -max.x, min.y, min.z };
-                        accessor.Max = new List<double> { -min.x, max.y, max.z };
+                        positionAccessor = accessor;
                         attributes.Position = accessorId;
                         break;
                     case VertexAttribute.Normal:
@@ -1151,6 +1181,8 @@ namespace Unity.Cloud.Gltfast.Export
                         break;
                     case VertexAttribute.Color:
                         attributes.SetColor(0, accessorId);
+                        accessor.Normalized = attribute.format is VertexAttributeFormat.UNorm8
+                            or VertexAttributeFormat.UNorm16;
                         break;
                     case VertexAttribute.TexCoord0:
                     case VertexAttribute.TexCoord1:
@@ -1213,9 +1245,6 @@ namespace Unity.Cloud.Gltfast.Export
                     ByteOffset = indexOffset,
                     ComponentType = indexComponentType,
                     Count = meshData.GetIndexCount(subMeshIndex),
-
-                    // min = new []{}, // TODO
-                    // max = new []{}, // TODO
                 };
                 indexAccessor.Type = new EnumOrRawValue<AccessorType>(AccessorType.Scalar);
 
@@ -1268,6 +1297,17 @@ namespace Unity.Cloud.Gltfast.Export
                 switch (vertexAttribute)
                 {
                     case VertexAttribute.Position:
+                        await ConvertPositionAttributeWithMinMax(
+                            attrData,
+                            (uint)inputStrides[attrData.descriptor.stream],
+                            (uint)outputStrides[attrData.descriptor.stream],
+                            vertexCount,
+                            inputStreams[attrData.descriptor.stream],
+                            outputStreams[attrData.descriptor.stream],
+                            positionAccessor,
+                            sync
+                            );
+                        break;
                     case VertexAttribute.Normal:
                         await ConvertPositionAttribute(
                             attrData,
@@ -1308,7 +1348,6 @@ namespace Unity.Cloud.Gltfast.Export
                             sync
                             );
                         break;
-                    case VertexAttribute.Color:
                     case VertexAttribute.BlendWeight:
                         await ConvertSkinWeightsAttribute(
                             attrData,
@@ -1321,7 +1360,6 @@ namespace Unity.Cloud.Gltfast.Export
                         );
                         break;
                     case VertexAttribute.BlendIndices:
-                        // indices are uint*4 in Unity, and ushort*4 in glTF
                         await ConvertSkinIndicesAttributes(
                             attrData,
                             (uint)inputStrides[attrData.descriptor.stream],
@@ -1434,12 +1472,10 @@ namespace Unity.Cloud.Gltfast.Export
                     Profiler.EndSample();
                 }
 
-                if (!sync)
-                {
-                    while (!job.IsCompleted)
-                        await Task.Yield();
-                }
-                job.Complete();
+                if (sync)
+                    job.Complete();
+                else
+                    await m_Deferrer.WaitAsync(job);
                 indices = destIndices.Reinterpret<byte>(sizeof(ushort));
             }
             else
@@ -1502,12 +1538,10 @@ namespace Unity.Cloud.Gltfast.Export
                     }
                     Profiler.EndSample();
                 }
-                if (!sync)
-                {
-                    while (!job.IsCompleted)
-                        await Task.Yield();
-                }
-                job.Complete();
+                if (sync)
+                    job.Complete();
+                else
+                    await m_Deferrer.WaitAsync(job);
 
                 indices = destIndices.Reinterpret<byte>(sizeof(uint));
             }
@@ -1556,12 +1590,10 @@ namespace Unity.Cloud.Gltfast.Export
                 matrices = matrices
             }.Schedule(bindposes.Length, k_DefaultInnerLoopBatchCount);
 
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete();
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
             bufferViewId = WriteBufferViewToBuffer(
                 matrices.Reinterpret<byte>(sizeof(float) * 4 * 4), BufferViewTarget.Undefined, byteAlignment: 4
             );
@@ -1589,10 +1621,25 @@ namespace Unity.Cloud.Gltfast.Export
 
             Assert.IsFalse(sync, "Draco mesh compression cannot be performed in synchronous mode.");
 
+#if !DRACO_ENCODE_OPTIONS
+            if (unityMesh.HasVertexAttribute(VertexAttribute.BlendIndices)
+                && unityMesh.GetVertexAttributeDimension(VertexAttribute.BlendIndices) % 4 != 0)
+            {
+                m_Logger?.Error(
+                    $"Draco compression of skinned mesh \"{unityMesh.name}\" results in invalid JOINTS_0/WEIGHTS_0 "
+                    + "accessors, since its bone influences per vertex are not a multiple of four. "
+                    + "Update Draco for Unity (com.unity.cloud.draco) to 5.6.0 or newer to get valid output."
+                    );
+            }
+#endif
+
             var results = await DracoEncoder.EncodeMesh(
                 unityMesh,
                 (QuantizationSettings)m_Settings.DracoSettings,
                 (SpeedSettings)m_Settings.DracoSettings
+#if DRACO_ENCODE_OPTIONS
+                , EncodeOptions.PadSkinAttributesToFour
+#endif
             );
 
             if (results == null) return;
@@ -1833,7 +1880,7 @@ namespace Unity.Cloud.Gltfast.Export
                         }
                     }
                     if (!sync)
-                        await m_DeferAgent.BreakPointAsync();
+                        await m_Deferrer.YieldAsync();
                 }
             }
 
@@ -1841,7 +1888,7 @@ namespace Unity.Cloud.Gltfast.Export
             return true;
         }
 
-        static async Task ConvertSkinWeightsAttribute(
+        async Task ConvertSkinWeightsAttribute(
             AttributeData attrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -1852,15 +1899,13 @@ namespace Unity.Cloud.Gltfast.Export
         )
         {
             var job = ConvertSkinWeightsAttributeJob(attrData, inputByteStride, outputByteStride, vertexCount, inputStream, outputStream);
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete(); // TODO: Wait until thread is finished
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
         }
 
-        static async Task ConvertPositionAttribute(
+        async Task ConvertPositionAttribute(
             AttributeData attrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -1878,12 +1923,88 @@ namespace Unity.Cloud.Gltfast.Export
                 inputStream,
                 outputStream
                 );
-            if (!sync)
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
+        }
+
+        async Task ConvertPositionAttributeWithMinMax(
+            AttributeData attrData,
+            uint inputByteStride,
+            uint outputByteStride,
+            int vertexCount,
+            NativeArray<byte> inputStream,
+            NativeArray<byte> outputStream,
+            Accessor accessor,
+            bool sync
+            )
+        {
+            var minMax = new NativeArray<ExportJobs.MinMax>(
+                JobsUtility.ThreadIndexCount,
+                Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory
+                );
+            var empty = new ExportJobs.MinMax
             {
-                while (!job.IsCompleted)
-                    await Task.Yield();
+                min = new float3(float.PositiveInfinity),
+                max = new float3(float.NegativeInfinity)
+            };
+            for (var i = 0; i < minMax.Length; i++)
+            {
+                minMax[i] = empty;
             }
-            job.Complete();
+            var job = CreateConvertPositionMinMaxJob(
+                attrData,
+                inputByteStride,
+                outputByteStride,
+                vertexCount,
+                inputStream,
+                outputStream,
+                minMax
+                );
+            job = new ExportJobs.ReduceMinMaxJob { minMax = minMax }.Schedule(job);
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
+
+            var result = minMax[0];
+            minMax.Dispose();
+            accessor.Min = new List<double> { result.min.x, result.min.y, result.min.z };
+            accessor.Max = new List<double> { result.max.x, result.max.y, result.max.z };
+        }
+
+        static unsafe JobHandle CreateConvertPositionMinMaxJob(
+            AttributeData attrData,
+            uint inputByteStride,
+            uint outputByteStride,
+            int vertexCount,
+            NativeArray<byte> inputStream,
+            NativeArray<byte> outputStream,
+            NativeArray<ExportJobs.MinMax> minMax
+            )
+        {
+            if (attrData.descriptor.format == VertexAttributeFormat.Float16)
+            {
+                return new ExportJobs.ConvertPositionMinMaxJob<ExportJobs.Half3Reader>
+                {
+                    input = (byte*)inputStream.GetUnsafeReadOnlyPtr() + attrData.inputOffset,
+                    inputByteStride = inputByteStride,
+                    outputByteStride = outputByteStride,
+                    output = (byte*)outputStream.GetUnsafePtr() + attrData.outputOffset,
+                    minMax = minMax
+                }.ScheduleBatch(vertexCount, k_DefaultInnerLoopBatchCount);
+            }
+            Assert.AreEqual(VertexAttributeFormat.Float32, attrData.descriptor.format, "Unsupported positions format");
+            return new ExportJobs.ConvertPositionMinMaxJob<ExportJobs.Float3Reader>
+            {
+                input = (byte*)inputStream.GetUnsafeReadOnlyPtr() + attrData.inputOffset,
+                inputByteStride = inputByteStride,
+                outputByteStride = outputByteStride,
+                output = (byte*)outputStream.GetUnsafePtr() + attrData.outputOffset,
+                minMax = minMax
+            }.ScheduleBatch(vertexCount, k_DefaultInnerLoopBatchCount);
         }
 
         static unsafe JobHandle CreateConvertPositionAttributeJob(
@@ -1915,7 +2036,7 @@ namespace Unity.Cloud.Gltfast.Export
             }.Schedule(vertexCount, k_DefaultInnerLoopBatchCount);
         }
 
-        static async Task ConvertTangentAttribute(
+        async Task ConvertTangentAttribute(
             AttributeData attrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -1933,12 +2054,10 @@ namespace Unity.Cloud.Gltfast.Export
                 inputStream,
                 outputStream
                 );
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete();
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
         }
 
         static unsafe JobHandle CreateConvertTangentAttributeJob(
@@ -1970,7 +2089,7 @@ namespace Unity.Cloud.Gltfast.Export
             }.Schedule(vertexCount, k_DefaultInnerLoopBatchCount);
         }
 
-        static async Task ConvertTexCoordAttribute(
+        async Task ConvertTexCoordAttribute(
             AttributeData attrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -1987,15 +2106,13 @@ namespace Unity.Cloud.Gltfast.Export
                 vertexCount,
                 inputStream,
                 outputStream);
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete();
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
         }
 
-        static async Task ConvertGenericAttribute(
+        async Task ConvertGenericAttribute(
             AttributeData attrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -2012,12 +2129,10 @@ namespace Unity.Cloud.Gltfast.Export
                 vertexCount,
                 inputStream,
                 outputStream);
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete();
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
         }
 
         static unsafe JobHandle CreateConvertTexCoordAttributeJob(
@@ -2061,13 +2176,14 @@ namespace Unity.Cloud.Gltfast.Export
             {
                 input = (byte*)inputStream.GetUnsafeReadOnlyPtr() + attrData.inputOffset,
                 inputByteStride = inputByteStride,
+                inputDimension = attrData.descriptor.dimension,
                 outputByteStride = outputByteStride,
                 output = (byte*)outputStream.GetUnsafePtr() + attrData.outputOffset,
             }.Schedule(vertexCount, k_DefaultInnerLoopBatchCount);
             return job;
         }
 
-        static async Task ConvertSkinIndicesAttributes(
+        async Task ConvertSkinIndicesAttributes(
             AttributeData indicesAttrData,
             uint inputByteStride,
             uint outputByteStride,
@@ -2078,12 +2194,10 @@ namespace Unity.Cloud.Gltfast.Export
         )
         {
             var job = CreateConvertSkinIndicesAttributesJob(indicesAttrData, inputByteStride, outputByteStride, vertexCount, input, output);
-            if (!sync)
-            {
-                while (!job.IsCompleted)
-                    await Task.Yield();
-            }
-            job.Complete();
+            if (sync)
+                job.Complete();
+            else
+                await m_Deferrer.WaitAsync(job);
         }
 
         static unsafe JobHandle CreateConvertSkinIndicesAttributesJob(
@@ -2097,11 +2211,11 @@ namespace Unity.Cloud.Gltfast.Export
         {
             var job = new ExportJobs.ConvertSkinIndicesJob
             {
-                input = (byte*)input.GetUnsafeReadOnlyPtr(),
+                input = (byte*)input.GetUnsafeReadOnlyPtr() + indicesAttrData.inputOffset,
                 inputByteStride = inputByteStride,
+                inputDimension = indicesAttrData.descriptor.dimension,
                 outputByteStride = outputByteStride,
-                indicesOffset = indicesAttrData.inputOffset,
-                output = (byte*)output.GetUnsafePtr()
+                output = (byte*)output.GetUnsafePtr() + indicesAttrData.outputOffset
             }.Schedule(vertexCount, k_DefaultInnerLoopBatchCount);
             return job;
         }
@@ -2233,24 +2347,10 @@ namespace Unity.Cloud.Gltfast.Export
             return skinId;
         }
 
-        unsafe int WriteBufferViewToBuffer(byte[] bufferViewData, BufferViewTarget target, int? byteStride = null)
+        int WriteBufferViewToBuffer(byte[] bufferViewData, BufferViewTarget target, int? byteStride = null)
         {
-            var bufferHandle = GCHandle.Alloc(bufferViewData, GCHandleType.Pinned);
-            fixed (void* bufferAddress = &bufferViewData[0])
-            {
-                var nativeData = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<byte>(bufferAddress, bufferViewData.Length, Allocator.None);
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-                var safetyHandle = AtomicSafetyHandle.Create();
-                NativeArrayUnsafeUtility.SetAtomicSafetyHandle(array: ref nativeData, safetyHandle);
-#endif
-                var bufferViewId = WriteBufferViewToBuffer(nativeData, target, byteStride);
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-                AtomicSafetyHandle.CheckDeallocateAndThrow(safetyHandle);
-                AtomicSafetyHandle.Release(safetyHandle);
-#endif
-                bufferHandle.Free();
-                return bufferViewId;
-            }
+            using var nativeData = new ManagedNativeArray<byte, byte>(bufferViewData);
+            return WriteBufferViewToBuffer(nativeData.nativeArray, target, byteStride);
         }
 
         Stream CertifyBuffer()
@@ -2408,8 +2508,7 @@ namespace Unity.Cloud.Gltfast.Export
                     | VertexAttributeUsage.Color
                     | VertexAttributeUsage.Skinning;
             }
-            if (shaderName.StartsWith("Shader Graphs/glTF-", StringComparison.InvariantCulture)
-                || shaderName.StartsWith("glTF/", StringComparison.InvariantCulture)
+            if (shaderName.StartsWith("glTF/", StringComparison.InvariantCulture)
                 || shaderName.StartsWith("Particles/Standard", StringComparison.InvariantCulture)
                 )
             {

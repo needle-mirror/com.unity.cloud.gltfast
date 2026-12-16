@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-using System.Collections.Generic;
-#endif
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -22,53 +19,52 @@ namespace Unity.Cloud.Gltfast
     {
         readonly ICodeLogger m_Logger;
 
-        NativeArray<float4> m_Data;
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-        List<AtomicSafetyHandle> m_SafetyHandles;
-#endif
+        NativeArray<byte> m_Data;
 
-        public VertexBufferColors(int vertexCount, ICodeLogger logger)
+        public VertexBufferColors(int vertexCount, int byteStride, ICodeLogger logger)
         {
             m_Logger = logger;
+            ByteStride = byteStride;
             Profiler.BeginSample("VertexBufferColors.Allocate");
-            m_Data = new NativeArray<float4>(vertexCount, VertexBufferGeneratorBase.defaultAllocator);
+            m_Data = new NativeArray<byte>(vertexCount * byteStride, VertexBufferGeneratorBase.defaultAllocator);
             Profiler.EndSample();
         }
+
+        public int ByteStride { get; }
+
+        public NativeArray<byte> Data => m_Data;
 
         public unsafe bool ScheduleVertexColorJob(
             int colorAccessorIndex,
             int offset,
+            int vertexCount,
             NativeArray<JobHandle> handles,
             BufferStore buffers
             )
         {
             Profiler.BeginSample("VertexBufferColors.Schedule");
-            buffers.GetAccessorAndData(colorAccessorIndex, out var colorAcc, out var data, out var byteStride);
+            var colorAcc = buffers.GetAccessor(colorAccessorIndex);
+            var componentCount = colorAcc?.Type.Value == AccessorType.Vector3 ? 3 : 4;
+            if (buffers.TryGetAccessorPointer(colorAcc, componentCount, out var data, out var byteStride)
+                != BufferAccessStatus.Success
+                || colorAcc.Count > vertexCount)
+            {
+                m_Logger?.Error(LogCode.AccessorAccessFailed, colorAccessorIndex.ToString());
+                Profiler.EndSample();
+                return false;
+            }
             if (colorAcc.IsSparse)
             {
                 m_Logger?.Error(LogCode.SparseAccessor, "color");
             }
-
-            var colorDestination = m_Data.GetSubArray(offset, colorAcc.Count);
-
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-            if (offset > 0)
-            {
-                // On multi-primitive meshes color jobs may only write into the same destination if we set dedicated
-                // safety handles for each sub-array following the first one (offset==0).
-                var safetyHandle = AtomicSafetyHandle.Create();
-                NativeArrayUnsafeUtility.SetAtomicSafetyHandle(ref colorDestination, safetyHandle);
-                m_SafetyHandles ??= new List<AtomicSafetyHandle>();
-                m_SafetyHandles.Add(safetyHandle);
-            }
-#endif
 
             var h = GetColors32Job(
                 data,
                 colorAcc.ComponentType,
                 colorAcc.Type.Value,
                 byteStride,
-                colorDestination
+                (float4*)((byte*)m_Data.GetUnsafePtr() + offset * ByteStride),
+                colorAcc.Count
             );
             if (h.HasValue)
             {
@@ -101,17 +97,6 @@ namespace Unity.Cloud.Gltfast
 
         public void Dispose()
         {
-#if ENABLE_UNITY_COLLECTIONS_CHECKS
-            if (m_SafetyHandles != null)
-            {
-                foreach (var handle in m_SafetyHandles)
-                {
-                    AtomicSafetyHandle.CheckDeallocateAndThrow(handle);
-                    AtomicSafetyHandle.Release(handle);
-                }
-                m_SafetyHandles = null;
-            }
-#endif
             if (m_Data.IsCreated)
             {
                 m_Data.Dispose();
@@ -122,8 +107,9 @@ namespace Unity.Cloud.Gltfast
             void* input,
             AccessorDataType inputType,
             AccessorType type,
-            int? inputByteStride,
-            NativeArray<float4> output
+            int inputByteStride,
+            float4* output,
+            int count
             )
         {
             Profiler.BeginSample("PrepareColors32");
@@ -138,10 +124,11 @@ namespace Unity.Cloud.Gltfast
                         var job = new Jobs.ConvertColorsRgbUInt8ToRGBAFloatJob
                         {
                             input = (byte*)input,
-                            inputByteStride = inputByteStride ?? 3 * sizeof(byte),
+                            inputByteStride = inputByteStride,
+                            outputByteStride = ByteStride,
                             result = output
                         };
-                        jobHandle = job.Schedule(output.Length, GltfImport.DefaultBatchCount);
+                        jobHandle = job.Schedule(count, GltfImport.DefaultBatchCount);
                     }
                     break;
                     case AccessorDataType.Float:
@@ -149,10 +136,11 @@ namespace Unity.Cloud.Gltfast
                         var job = new Jobs.ConvertColorsRGBFloatToRGBAFloatJob
                         {
                             input = (byte*)input,
-                            inputByteStride = inputByteStride ?? sizeof(float3),
+                            inputByteStride = inputByteStride,
+                            outputByteStride = ByteStride,
                             result = output
                         };
-                        jobHandle = job.Schedule(output.Length, GltfImport.DefaultBatchCount);
+                        jobHandle = job.Schedule(count, GltfImport.DefaultBatchCount);
                     }
                     break;
                     case AccessorDataType.UnsignedShort:
@@ -160,10 +148,11 @@ namespace Unity.Cloud.Gltfast
                         var job = new Jobs.ConvertColorsRgbUInt16ToRGBAFloatJob
                         {
                             input = (ushort*)input,
-                            inputByteStride = inputByteStride ?? 3 * sizeof(ushort),
+                            inputByteStride = inputByteStride,
+                            outputByteStride = ByteStride,
                             result = output
                         };
-                        jobHandle = job.Schedule(output.Length, GltfImport.DefaultBatchCount);
+                        jobHandle = job.Schedule(count, GltfImport.DefaultBatchCount);
                     }
                     break;
                     default:
@@ -180,21 +169,22 @@ namespace Unity.Cloud.Gltfast
                         var job = new Jobs.ConvertColorsRgbaUInt8ToRGBAFloatJob
                         {
                             input = (byte*)input,
-                            inputByteStride = inputByteStride ?? 4 * sizeof(byte),
+                            inputByteStride = inputByteStride,
+                            outputByteStride = ByteStride,
                             result = output
                         };
-                        jobHandle = job.Schedule(output.Length, GltfImport.DefaultBatchCount);
+                        jobHandle = job.Schedule(count, GltfImport.DefaultBatchCount);
                     }
                     break;
                     case AccessorDataType.Float:
                     {
-                        if (inputByteStride == 16 || inputByteStride <= 0)
+                        if (inputByteStride == 16 && ByteStride == 16)
                         {
                             var job = new Jobs.MemCopyJob
                             {
-                                bufferSize = output.Length * 16,
+                                bufferSize = count * 16,
                                 input = input,
-                                result = output.GetUnsafeReadOnlyPtr()
+                                result = output
                             };
                             jobHandle = job.Schedule();
                         }
@@ -203,10 +193,11 @@ namespace Unity.Cloud.Gltfast
                             var job = new Jobs.ConvertColorsRGBAFloatToRGBAFloatJob
                             {
                                 input = (byte*)input,
-                                inputByteStride = inputByteStride ?? sizeof(float4),
+                                inputByteStride = inputByteStride,
+                                outputByteStride = ByteStride,
                                 result = output
                             };
-                            jobHandle = job.ScheduleBatch(output.Length, GltfImport.DefaultBatchCount);
+                            jobHandle = job.ScheduleBatch(count, GltfImport.DefaultBatchCount);
                         }
                     }
                     break;
@@ -215,10 +206,11 @@ namespace Unity.Cloud.Gltfast
                         var job = new Jobs.ConvertColorsRgbaUInt16ToRGBAFloatJob
                         {
                             input = (ushort*)input,
-                            inputByteStride = inputByteStride ?? 4 * sizeof(ushort),
+                            inputByteStride = inputByteStride,
+                            outputByteStride = ByteStride,
                             result = output
                         };
-                        jobHandle = job.ScheduleBatch(output.Length, GltfImport.DefaultBatchCount);
+                        jobHandle = job.ScheduleBatch(count, GltfImport.DefaultBatchCount);
                     }
                     break;
                     default:
